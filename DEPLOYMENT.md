@@ -29,14 +29,18 @@ This repository includes a [`render.yaml`](./render.yaml) Blueprint for deployin
 | `JWT_SECRET` | Random string, **at least 32 characters** (`generateValue: true` in Blueprint) |
 | `JWT_EXPIRES_IN` | `7d` |
 | `INTERNAL_API_SECRET` | Random string (>= 16 chars) — **must match** `INTERNAL_API_SECRET` in Vercel FE |
-| `FRONTEND_URL` | Your Vercel frontend URL, e.g. `https://sd-dashboard.vercel.app` (no trailing slash) |
-| `CORS_ORIGIN` | Comma-separated allowed origins, e.g. `https://sd-dashboard.vercel.app` |
+| `FRONTEND_URL` | `https://sd-dashboard-neon.vercel.app` |
+| `CORS_ORIGIN` | `https://sd-dashboard-neon.vercel.app` |
+
+## API Docs
+
+- Interactive API Docs: `https://sd-dashboard-be.onrender.com/docs` (or `/api/docs`)
 
 ## GitHub OAuth & Optional Integrations
 
 - `GITHUB_CLIENT_ID`
 - `GITHUB_CLIENT_SECRET`
-- `GITHUB_OAUTH_REDIRECT_URI`: `https://<your-render-service>.onrender.com/api/github/oauth/callback`
+- `GITHUB_OAUTH_REDIRECT_URI`: `https://sd-dashboard-be.onrender.com/api/github/oauth/callback`
   - Also add this exact callback URL in your GitHub OAuth App settings.
 - Optional: `GITHUB_TOKEN`, `AZURE_DEVOPS_PAT`, `OPENAI_API_KEY`, `AWS_BEDROCK_MODEL_ID`
 

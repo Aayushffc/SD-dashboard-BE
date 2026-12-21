@@ -21,15 +21,15 @@ services:
       - key: INTERNAL_API_SECRET
         sync: false
       - key: FRONTEND_URL
-        sync: false
+        value: https://sd-dashboard-neon.vercel.app
       - key: CORS_ORIGIN
-        sync: false
+        value: https://sd-dashboard-neon.vercel.app
       - key: GITHUB_CLIENT_ID
         sync: false
       - key: GITHUB_CLIENT_SECRET
         sync: false
       - key: GITHUB_OAUTH_REDIRECT_URI
-        sync: false
+        value: https://sd-dashboard-be.onrender.com/api/github/oauth/callback
       - key: GITHUB_TOKEN
         sync: false
       - key: AZURE_DEVOPS_PAT

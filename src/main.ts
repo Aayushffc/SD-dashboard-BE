@@ -14,6 +14,7 @@ async function bootstrap() {
   const allowedOrigins = Array.from(
     new Set([
       ...configuredOrigins,
+      'https://sd-dashboard-neon.vercel.app',
       ...(frontendUrl ? [frontendUrl] : []),
       ...(nodeEnv !== 'production'
         ? ['http://localhost:3000', 'http://127.0.0.1:3000']
@@ -22,7 +23,9 @@ async function bootstrap() {
   );
 
   app.enableShutdownHooks();
-  app.setGlobalPrefix('api');
+  app.setGlobalPrefix('api', {
+    exclude: ['docs', 'api/docs'],
+  });
   app.enableCors({
     origin: allowedOrigins,
     credentials: true,

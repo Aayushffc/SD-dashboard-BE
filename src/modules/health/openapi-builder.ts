@@ -1,0 +1,841 @@
+import { z } from 'zod';
+import { generateTicketsSchema, linkAiContextSchema } from '../ai/dto/ai.dto.js';
+import { loginSchema } from '../auth/dto/login.dto.js';
+import { oauthSyncSchema } from '../auth/dto/oauth-sync.dto.js';
+import {
+  azureConnectSchema,
+  azureDiscoverSchema,
+  azureImportAllSchema,
+} from '../azure-devops/dto/azure-devops.dto.js';
+import { docSchema } from '../documentation/dto/documentation.dto.js';
+import {
+  connectRepoSchema,
+  dispatchWorkflowSchema,
+  importDocsSchema,
+  savePatSchema,
+  syncRepoSchema,
+} from '../github/dto/github.dto.js';
+import {
+  functionalitiesListSchema,
+  moduleDecisionSchema,
+  moduleQuickFieldsSchema,
+  moduleRequirementSchema,
+  moduleSchema,
+  moduleTaskSchema,
+  moduleTechnicalSchema,
+  submoduleSchema,
+} from '../platform-modules/dto/module.dto.js';
+import { projectSchema } from '../projects/dto/project.dto.js';
+import {
+  milestoneSchema,
+  milestoneStatusPatchSchema,
+  releaseSchema,
+} from '../roadmap/dto/roadmap.dto.js';
+import { settingsSchema } from '../settings/dto/settings.dto.js';
+import { createUserSchema } from '../users/dto/create-user.dto.js';
+import { updateUserSchema } from '../users/dto/update-user.dto.js';
+
+function zodToOpenApiSchema(schema: z.ZodType): Record<string, unknown> {
+  const json = z.toJSONSchema(schema, {
+    target: 'openapi-3.0',
+    unrepresentable: 'any',
+  }) as Record<string, unknown>;
+  delete json.$schema;
+  return json;
+}
+
+function jsonRequestBody(
+  schemaRef: string,
+  example: Record<string, unknown>,
+  required = true,
+) {
+  return {
+    required,
+    content: {
+      'application/json': {
+        schema: { $ref: `#/components/schemas/${schemaRef}` },
+        example,
+      },
+    },
+  };
+}
+
+function jsonResponse(
+  description: string,
+  example: unknown,
+  schema?: Record<string, unknown>,
+) {
+  return {
+    description,
+    content: {
+      'application/json': {
+        schema: schema ?? { type: 'object' },
+        example,
+      },
+    },
+  };
+}
+
+const error400 = jsonResponse('Validation or integration error', {
+  statusCode: 400,
+  message: 'Invalid request payload',
+  error: 'Bad Request',
+});
+
+const error401 = jsonResponse('Missing or invalid Bearer JWT', {
+  statusCode: 401,
+  message: 'Unauthorized',
+});
+
+export function buildOpenApiDocument() {
+  const schemas = {
+    LoginDto: zodToOpenApiSchema(loginSchema),
+    OAuthSyncDto: zodToOpenApiSchema(oauthSyncSchema),
+    CreateUserDto: zodToOpenApiSchema(createUserSchema),
+    UpdateUserDto: zodToOpenApiSchema(updateUserSchema),
+    ProjectDto: zodToOpenApiSchema(projectSchema),
+    ConnectRepoDto: zodToOpenApiSchema(connectRepoSchema),
+    SyncRepoDto: zodToOpenApiSchema(syncRepoSchema),
+    SavePatDto: zodToOpenApiSchema(savePatSchema),
+    ImportDocsDto: zodToOpenApiSchema(importDocsSchema),
+    DispatchWorkflowDto: zodToOpenApiSchema(dispatchWorkflowSchema),
+    AzureConnectDto: zodToOpenApiSchema(azureConnectSchema),
+    AzureDiscoverDto: zodToOpenApiSchema(azureDiscoverSchema),
+    AzureImportAllDto: zodToOpenApiSchema(azureImportAllSchema),
+    LinkAiContextDto: zodToOpenApiSchema(linkAiContextSchema),
+    GenerateTicketsDto: zodToOpenApiSchema(generateTicketsSchema),
+    ModuleDto: zodToOpenApiSchema(moduleSchema),
+    ModuleQuickFieldsDto: zodToOpenApiSchema(moduleQuickFieldsSchema),
+    ModuleTechnicalDto: zodToOpenApiSchema(moduleTechnicalSchema),
+    FunctionalitiesListDto: zodToOpenApiSchema(functionalitiesListSchema),
+    SubmoduleDto: zodToOpenApiSchema(submoduleSchema),
+    ModuleRequirementDto: zodToOpenApiSchema(moduleRequirementSchema),
+    ModuleTaskDto: zodToOpenApiSchema(moduleTaskSchema),
+    ModuleDecisionDto: zodToOpenApiSchema(moduleDecisionSchema),
+    ReleaseDto: zodToOpenApiSchema(releaseSchema),
+    MilestoneDto: zodToOpenApiSchema(milestoneSchema),
+    MilestoneStatusPatchDto: zodToOpenApiSchema(milestoneStatusPatchSchema),
+    DocDto: zodToOpenApiSchema(docSchema),
+    SettingsDto: zodToOpenApiSchema(settingsSchema),
+  };
+
+  return {
+    openapi: '3.0.3',
+    info: {
+      title: 'Engineering Operations Platform API',
+      version: '1.0.0',
+      description:
+        'NestJS backend API with Zod-validated request schemas, GitHub OAuth & Actions, Azure DevOps background sync, Groq AI ticket generation, and Platform Roadmap endpoints.',
+    },
+    servers: [
+      {
+        url: 'https://sd-dashboard-be.onrender.com',
+        description: 'Production (Render)',
+      },
+      {
+        url: 'http://localhost:4000',
+        description: 'Local Development',
+      },
+    ],
+    components: {
+      securitySchemes: {
+        bearerAuth: {
+          type: 'http',
+          scheme: 'bearer',
+          bearerFormat: 'JWT',
+        },
+      },
+      schemas,
+    },
+    security: [{ bearerAuth: [] }],
+    paths: {
+      '/api/health': {
+        get: {
+          tags: ['Health'],
+          security: [],
+          summary: 'Liveness check',
+          parameters: [
+            {
+              name: 'db',
+              in: 'query',
+              required: false,
+              schema: { type: 'string', enum: ['true', 'false'] },
+            },
+          ],
+          responses: {
+            '200': jsonResponse('Service is healthy', {
+              status: 'ok',
+              timestamp: '2026-12-22T01:30:00.000Z',
+            }),
+          },
+        },
+      },
+      '/api/health/db': {
+        get: {
+          tags: ['Health'],
+          security: [],
+          summary: 'PostgreSQL connectivity check',
+          responses: {
+            '200': jsonResponse('Database connected', {
+              status: 'ok',
+              database: 'connected',
+              timestamp: '2026-12-22T01:30:00.000Z',
+            }),
+          },
+        },
+      },
+      '/api/auth/login': {
+        post: {
+          tags: ['Auth'],
+          security: [],
+          summary: 'Sign in with email & password',
+          requestBody: jsonRequestBody('LoginDto', {
+            email: 'admin@engops.local',
+            password: 'password123',
+          }),
+          responses: {
+            '200': jsonResponse('JWT access token and user profile', {
+              accessToken: 'eyJhbGciOiJIUzI1NiIs...',
+              user: {
+                id: 'cm123',
+                name: 'Aayush Soni',
+                email: 'admin@engops.local',
+                role: 'ADMIN',
+                designation: 'Engineering Lead',
+              },
+            }),
+            '400': error400,
+          },
+        },
+      },
+      '/api/auth/oauth-sync': {
+        post: {
+          tags: ['Auth'],
+          security: [],
+          summary: 'Sync OAuth login from NextAuth (requires x-internal-secret)',
+          requestBody: jsonRequestBody('OAuthSyncDto', {
+            email: 'user@company.com',
+            name: 'Jane Doe',
+            provider: 'github',
+            providerAccountId: '123456',
+          }),
+          responses: {
+            '200': jsonResponse('Synced user and JWT', {
+              accessToken: 'eyJhbGciOiJIUzI1NiIs...',
+              user: { id: 'cm123', email: 'user@company.com', role: 'TEAM_MEMBER' },
+            }),
+            '401': error401,
+          },
+        },
+      },
+      '/api/auth/me': {
+        get: {
+          tags: ['Auth'],
+          summary: 'Get authenticated user profile',
+          responses: {
+            '200': jsonResponse('Current user', {
+              id: 'cm123',
+              name: 'Aayush Soni',
+              email: 'admin@engops.local',
+              role: 'ADMIN',
+            }),
+            '401': error401,
+          },
+        },
+      },
+      '/api/users': {
+        get: {
+          tags: ['Users'],
+          summary: 'List workspace users',
+          responses: {
+            '200': jsonResponse('Array of users', [
+              { id: 'cm123', name: 'Aayush Soni', email: 'admin@engops.local', role: 'ADMIN', isActive: true },
+            ]),
+            '401': error401,
+          },
+        },
+        post: {
+          tags: ['Users'],
+          summary: 'Create a workspace user',
+          requestBody: jsonRequestBody('CreateUserDto', {
+            name: 'Jane Doe',
+            email: 'jane@company.com',
+            password: 'securePassword123',
+            role: 'TEAM_MEMBER',
+            designation: 'Backend Engineer',
+          }),
+          responses: {
+            '201': jsonResponse('User created', { id: 'cm456', email: 'jane@company.com' }),
+            '400': error400,
+          },
+        },
+      },
+      '/api/users/{id}': {
+        patch: {
+          tags: ['Users'],
+          summary: 'Update user profile or role',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('UpdateUserDto', {
+            role: 'PROJECT_MANAGER',
+            designation: 'Tech Lead',
+            isActive: true,
+          }),
+          responses: {
+            '200': jsonResponse('User updated', { id: 'cm456', role: 'PROJECT_MANAGER' }),
+            '400': error400,
+          },
+        },
+      },
+      '/api/dashboard': {
+        get: {
+          tags: ['Dashboard'],
+          summary: 'Get overview statistics, modules, and upcoming milestones',
+          responses: {
+            '200': jsonResponse('Dashboard overview', {
+              stats: { totalModules: 6, activeModules: 3, totalProjects: 4 },
+              modules: [],
+              upcomingMilestones: [],
+            }),
+            '401': error401,
+          },
+        },
+      },
+      '/api/projects': {
+        get: {
+          tags: ['Projects'],
+          summary: 'List Hub Projects with linked GitHub repos & Azure DevOps connections',
+          responses: {
+            '200': jsonResponse('Projects workspace', { projects: [], users: [], unassignedRepos: [] }),
+          },
+        },
+        post: {
+          tags: ['Projects'],
+          summary: 'Create a Hub Project',
+          requestBody: jsonRequestBody('ProjectDto', {
+            code: 'SD-HUB',
+            name: 'Engineering Operations Hub',
+            description: 'Central internal engineering platform',
+            status: 'ACTIVE',
+            techStack: 'Next.js, NestJS, Prisma',
+          }),
+          responses: {
+            '201': jsonResponse('Project created', { id: 'prj_1', code: 'SD-HUB' }),
+            '400': error400,
+          },
+        },
+      },
+      '/api/projects/{id}': {
+        patch: {
+          tags: ['Projects'],
+          summary: 'Update a Hub Project',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('ProjectDto', {
+            code: 'SD-HUB',
+            name: 'Engineering Operations Hub',
+            status: 'ACTIVE',
+          }),
+          responses: { '200': jsonResponse('Updated project', { id: 'prj_1' }) },
+        },
+        delete: {
+          tags: ['Projects'],
+          summary: 'Delete a Hub Project',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Deleted', { deleted: true }) },
+        },
+      },
+      '/api/github': {
+        get: {
+          tags: ['GitHub'],
+          summary: 'Get connected repos, workflow runs, PRs, and OAuth/PAT status',
+          responses: {
+            '200': jsonResponse('GitHub workspace', {
+              repositories: [],
+              workflowRuns: [],
+              pullRequests: [],
+              oauthStatus: { oauthConfigured: true, connected: true, patConfigured: false },
+            }),
+          },
+        },
+      },
+      '/api/github/oauth/url': {
+        get: {
+          tags: ['GitHub'],
+          summary: 'Generate GitHub OAuth authorization URL',
+          responses: {
+            '200': jsonResponse('OAuth URL', { url: 'https://github.com/login/oauth/authorize?...' }),
+          },
+        },
+      },
+      '/api/github/pat': {
+        post: {
+          tags: ['GitHub'],
+          summary: 'Save per-user GitHub PAT fallback for restricted organizations',
+          requestBody: jsonRequestBody('SavePatDto', { token: 'ghp_example_token_123456' }),
+          responses: { '200': jsonResponse('PAT saved', { saved: true, githubUsername: 'octocat' }) },
+        },
+        delete: {
+          tags: ['GitHub'],
+          summary: 'Clear saved GitHub PAT fallback',
+          responses: { '200': jsonResponse('PAT cleared', { cleared: true }) },
+        },
+      },
+      '/api/github/available-repos': {
+        get: {
+          tags: ['GitHub'],
+          summary: 'List accessible repositories for the connected GitHub user',
+          responses: {
+            '200': jsonResponse('Repository list', [
+              { id: 1, fullName: 'Tapsy-LLC-Org/Tapsy-backend-Node', isPrivate: true, defaultBranch: 'main' },
+            ]),
+          },
+        },
+      },
+      '/api/github/repos/connect': {
+        post: {
+          tags: ['GitHub'],
+          summary: 'Connect & sync a GitHub repo (README, docs/, PRs, Actions) and optionally auto-create Hub Project',
+          requestBody: jsonRequestBody('ConnectRepoDto', {
+            repoInput: 'Aayushffc/SD-Dashboard',
+            autoCreateProject: true,
+            importReadmeToDocs: true,
+          }),
+          responses: {
+            '200': jsonResponse('Repository synced', {
+              fullName: 'Aayushffc/SD-Dashboard',
+              runsCount: 4,
+              prsCount: 2,
+              docsImportedCount: 3,
+              projectCode: 'SD-DASHBOARD',
+            }),
+            '400': error400,
+          },
+        },
+      },
+      '/api/github/repos/{id}/sync': {
+        post: {
+          tags: ['GitHub'],
+          summary: 'Re-sync a connected GitHub repository',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('SyncRepoDto', { token: null }, false),
+          responses: {
+            '200': jsonResponse('Re-synced', { fullName: 'Aayushffc/SD-Dashboard', runsCount: 4, prsCount: 2 }),
+          },
+        },
+      },
+      '/api/github/repos/{id}/details': {
+        get: {
+          tags: ['GitHub'],
+          summary: 'Inspect repository docs/, workflows (dispatch inputs), branches, and tech stack files',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: {
+            '200': jsonResponse('Repository explorer details', {
+              workflows: [],
+              branches: ['main'],
+              docFiles: [{ path: 'README.md', size: 1200 }],
+              techSignals: ['package.json', 'render.yaml'],
+            }),
+          },
+        },
+      },
+      '/api/github/repos/{id}/import-docs': {
+        post: {
+          tags: ['GitHub'],
+          summary: 'Import selected or all repository markdown files into Documentation',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('ImportDocsDto', { paths: ['docs/architecture.md'] }),
+          responses: { '200': jsonResponse('Docs imported', { importedCount: 1, titles: ['Repo — docs/architecture.md'] }) },
+        },
+      },
+      '/api/github/repos/{id}/workflows/{workflowId}/dispatch': {
+        post: {
+          tags: ['GitHub'],
+          summary: 'Trigger a GitHub Actions workflow_dispatch run',
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+            { name: 'workflowId', in: 'path', required: true, schema: { type: 'string' } },
+          ],
+          requestBody: jsonRequestBody('DispatchWorkflowDto', { ref: 'main', inputs: { environment: 'staging' } }),
+          responses: { '200': jsonResponse('Workflow dispatched', { dispatched: true, ref: 'main' }) },
+        },
+      },
+      '/api/azure-devops': {
+        get: {
+          tags: ['Azure DevOps'],
+          summary: 'List Azure DevOps connections, synced work items, and project summary briefs',
+          responses: {
+            '200': jsonResponse('Azure DevOps workspace', {
+              connections: [],
+              workItems: [],
+              projects: [],
+              briefs: [],
+              hasEnvPat: true,
+              defaultOrganization: 'MechlinTechno',
+            }),
+          },
+        },
+      },
+      '/api/azure-devops/discover': {
+        post: {
+          tags: ['Azure DevOps'],
+          summary: 'Discover all projects inside an Azure DevOps organization',
+          requestBody: jsonRequestBody('AzureDiscoverDto', { organization: 'MechlinTechno' }),
+          responses: {
+            '200': jsonResponse('Discovered projects', {
+              organization: 'MechlinTechno',
+              projects: [{ id: 'az_1', name: 'Ghost-QA', visibility: 'private' }],
+            }),
+            '400': error400,
+          },
+        },
+      },
+      '/api/azure-devops/import-all': {
+        post: {
+          tags: ['Azure DevOps'],
+          summary: 'Start background import job for an Azure DevOps organization',
+          requestBody: jsonRequestBody('AzureImportAllDto', {
+            organization: 'MechlinTechno',
+            projectNames: ['Ghost-QA'],
+          }),
+          responses: {
+            '200': jsonResponse('Background job started', {
+              jobId: '8a1c...',
+              organization: 'MechlinTechno',
+              status: 'RUNNING',
+              totalProjects: 1,
+              completedProjects: 0,
+            }),
+          },
+        },
+      },
+      '/api/azure-devops/import-jobs/{jobId}': {
+        get: {
+          tags: ['Azure DevOps'],
+          summary: 'Poll background Azure DevOps import job progress',
+          parameters: [{ name: 'jobId', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: {
+            '200': jsonResponse('Job state', {
+              jobId: '8a1c...',
+              status: 'COMPLETED',
+              totalProjects: 4,
+              completedProjects: 4,
+              totalWorkItemsSynced: 120,
+            }),
+          },
+        },
+      },
+      '/api/azure-devops/connect': {
+        post: {
+          tags: ['Azure DevOps'],
+          summary: 'Connect & sync a single Azure DevOps project to a Hub Project',
+          requestBody: jsonRequestBody('AzureConnectDto', {
+            autoCreateProject: true,
+            organization: 'MechlinTechno',
+            azureProject: 'Ghost-QA',
+          }),
+          responses: {
+            '200': jsonResponse('Synced project', {
+              syncedCount: 35,
+              reposCount: 2,
+              pipelinesCount: 1,
+              projectCode: 'GHOST-QA',
+            }),
+          },
+        },
+      },
+      '/api/azure-devops/connections/{id}': {
+        delete: {
+          tags: ['Azure DevOps'],
+          summary: 'Remove Azure DevOps link and delete its synced work items',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Removed', { deleted: true, deletedWorkItems: 35 }) },
+        },
+      },
+      '/api/ai/workspace': {
+        get: {
+          tags: ['AI'],
+          summary: 'Get AI workspace context (projects, repos, Azure boards, Groq model status)',
+          responses: {
+            '200': jsonResponse('AI workspace', {
+              aiConfigured: true,
+              provider: 'Groq',
+              model: 'openai/gpt-oss-120b',
+              projects: [],
+              repositories: [],
+              azureConnections: [],
+            }),
+          },
+        },
+      },
+      '/api/ai/link-context': {
+        post: {
+          tags: ['AI'],
+          summary: 'Link multiple GitHub repositories and an Azure Board to one Hub Project',
+          requestBody: jsonRequestBody('LinkAiContextDto', {
+            projectId: 'prj_1',
+            repositoryIds: ['repo_be', 'repo_fe'],
+            azureConnectionId: 'az_conn_1',
+          }),
+          responses: {
+            '200': jsonResponse('Context linked', { linked: true, projectCode: 'SD-HUB', linkedReposCount: 2 }),
+          },
+        },
+      },
+      '/api/ai/generate-tickets': {
+        post: {
+          tags: ['AI'],
+          summary: 'Generate Azure Boards tickets & downloadable CSV grounded in multi-repo code, docs, and Azure tickets',
+          requestBody: jsonRequestBody('GenerateTicketsDto', {
+            requirement: 'Add webhook signature verification and retry queue across BE and FE settings UI.',
+            projectId: 'prj_1',
+            repositoryIds: ['repo_be', 'repo_fe'],
+            azureConnectionId: 'az_conn_1',
+            includeCodeContext: true,
+            includeDocsContext: true,
+            includeAzureContext: true,
+            ticketGranularity: 'balanced',
+          }),
+          responses: {
+            '200': jsonResponse('Generated breakdown & CSV', {
+              model: 'openai/gpt-oss-120b',
+              analysis: { summary: 'Requires NestJS webhook guard and Next.js settings form.', affectedModules: ['webhooks', 'settings'] },
+              tickets: [{ ref: 'T-1', workItemType: 'Feature', title: 'Webhook Verification', priority: 2 }],
+              csvContent: 'ID,Work Item Type,Title,...',
+              fileName: 'sd-hub-azure-tickets.csv',
+            }),
+            '400': error400,
+          },
+        },
+      },
+      '/api/modules': {
+        get: {
+          tags: ['Modules'],
+          summary: 'List all platform modules with submodules and counts',
+          responses: { '200': jsonResponse('Modules list', { modules: [], users: [], releases: [] }) },
+        },
+        post: {
+          tags: ['Modules'],
+          summary: 'Create a platform module',
+          requestBody: jsonRequestBody('ModuleDto', {
+            code: 'MOD-G',
+            name: 'Incident Response',
+            shortDescription: 'Centralized incident triage and alerts',
+            description: 'Detailed module specification...',
+            purpose: 'Reduce MTTR across services',
+            status: 'PLANNED',
+            priority: 'HIGH',
+            progress: 0,
+          }),
+          responses: { '201': jsonResponse('Module created', { id: 'mod_1', code: 'MOD-G' }) },
+        },
+      },
+      '/api/modules/{id}': {
+        get: {
+          tags: ['Modules'],
+          summary: 'Get full module details',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Module detail', { module: {}, users: [], releases: [] }) },
+        },
+        patch: {
+          tags: ['Modules'],
+          summary: 'Update a platform module',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('ModuleDto', {
+            code: 'MOD-A',
+            name: 'Workflow Automation Engine',
+            shortDescription: 'Automate engineering workflows',
+            description: '...',
+            purpose: '...',
+            status: 'IN_PROGRESS',
+            priority: 'HIGH',
+            progress: 45,
+          }),
+          responses: { '200': jsonResponse('Updated', { id: 'mod_1' }) },
+        },
+        delete: {
+          tags: ['Modules'],
+          summary: 'Delete a platform module',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Deleted', { deleted: true }) },
+        },
+      },
+      '/api/modules/{id}/quick-fields': {
+        patch: {
+          tags: ['Modules'],
+          summary: 'Quickly update module status, priority, or progress',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('ModuleQuickFieldsDto', { status: 'IN_PROGRESS', progress: 50 }),
+          responses: { '200': jsonResponse('Updated', { id: 'mod_1', progress: 50 }) },
+        },
+      },
+      '/api/modules/{id}/technical': {
+        patch: {
+          tags: ['Modules'],
+          summary: 'Update module architecture & technical notes',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('ModuleTechnicalDto', { architectureNotes: 'Event-driven NestJS workers' }),
+          responses: { '200': jsonResponse('Updated', { id: 'mod_1' }) },
+        },
+      },
+      '/api/modules/{id}/functionalities': {
+        patch: {
+          tags: ['Modules'],
+          summary: 'Update module planned functionalities list',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('FunctionalitiesListDto', {
+            items: [{ name: 'MOM Sync', description: 'Distribute MOMs', status: 'PLANNED' }],
+          }),
+          responses: { '200': jsonResponse('Updated', { id: 'mod_1' }) },
+        },
+      },
+      '/api/modules/{id}/submodules': {
+        post: {
+          tags: ['Modules'],
+          summary: 'Add a submodule',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('SubmoduleDto', {
+            name: 'Teams Notifications',
+            description: 'Post release alerts to Teams',
+            status: 'PLANNED',
+            priority: 'HIGH',
+            progress: 10,
+          }),
+          responses: { '201': jsonResponse('Submodule created', { id: 'sub_1' }) },
+        },
+      },
+      '/api/modules/{id}/requirements': {
+        post: {
+          tags: ['Modules'],
+          summary: 'Add a requirement to a module',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('ModuleRequirementDto', {
+            title: 'Webhook signature check',
+            description: 'Verify HMAC SHA-256 signatures',
+            type: 'SECURITY',
+            priority: 'CRITICAL',
+          }),
+          responses: { '201': jsonResponse('Requirement created', { id: 'req_1' }) },
+        },
+      },
+      '/api/modules/{id}/tasks': {
+        post: {
+          tags: ['Modules'],
+          summary: 'Add a task to a module',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('ModuleTaskDto', {
+            title: 'Implement OAuth state JWT',
+            priority: 'HIGH',
+            status: 'IN_PROGRESS',
+          }),
+          responses: { '201': jsonResponse('Task created', { id: 'tsk_1' }) },
+        },
+      },
+      '/api/modules/{id}/decisions': {
+        post: {
+          tags: ['Modules'],
+          summary: 'Record an architectural decision for a module',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('ModuleDecisionDto', {
+            title: 'Use Groq for AI Ticket Drafting',
+            topic: 'AI Provider',
+            description: 'Low-latency inference for codebase context.',
+            status: 'APPROVED',
+          }),
+          responses: { '201': jsonResponse('Decision created', { id: 'dec_1' }) },
+        },
+      },
+      '/api/roadmap': {
+        get: {
+          tags: ['Roadmap'],
+          summary: 'List roadmap releases, milestones, and linked modules',
+          responses: { '200': jsonResponse('Roadmap workspace', { releases: [], allModules: [] }) },
+        },
+      },
+      '/api/roadmap/releases': {
+        post: {
+          tags: ['Roadmap'],
+          summary: 'Create a roadmap release',
+          requestBody: jsonRequestBody('ReleaseDto', {
+            code: 'R6',
+            name: 'R6 – Governance',
+            description: 'Audit trails and compliance reporting',
+            status: 'PLANNED',
+          }),
+          responses: { '201': jsonResponse('Release created', { id: 'rel_1', code: 'R6' }) },
+        },
+      },
+      '/api/roadmap/milestones': {
+        post: {
+          tags: ['Roadmap'],
+          summary: 'Create a milestone under a release',
+          requestBody: jsonRequestBody('MilestoneDto', {
+            releaseId: 'rel_1',
+            title: 'Audit log export',
+            status: 'NOT_STARTED',
+          }),
+          responses: { '201': jsonResponse('Milestone created', { id: 'ms_1' }) },
+        },
+      },
+      '/api/roadmap/milestones/{id}/status': {
+        patch: {
+          tags: ['Roadmap'],
+          summary: 'Update milestone status',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('MilestoneStatusPatchDto', { status: 'COMPLETED' }),
+          responses: { '200': jsonResponse('Status updated', { id: 'ms_1', status: 'COMPLETED' }) },
+        },
+      },
+      '/api/documentation': {
+        get: {
+          tags: ['Documentation'],
+          summary: 'List platform and imported repository documents',
+          responses: { '200': jsonResponse('Documents list', { documents: [], projects: [], modules: [] }) },
+        },
+        post: {
+          tags: ['Documentation'],
+          summary: 'Create a documentation record',
+          requestBody: jsonRequestBody('DocDto', {
+            title: 'Architecture Overview',
+            category: 'PLATFORM_ARCHITECTURE',
+            content: '# Architecture\n...',
+          }),
+          responses: { '201': jsonResponse('Document created', { id: 'doc_1' }) },
+        },
+      },
+      '/api/documentation/{id}': {
+        patch: {
+          tags: ['Documentation'],
+          summary: 'Update a document (increments revision)',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('DocDto', {
+            title: 'Architecture Overview',
+            category: 'PLATFORM_ARCHITECTURE',
+            content: '# Updated Architecture\n...',
+          }),
+          responses: { '200': jsonResponse('Updated', { id: 'doc_1', version: 2 }) },
+        },
+        delete: {
+          tags: ['Documentation'],
+          summary: 'Delete a document',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Deleted', { deleted: true }) },
+        },
+      },
+      '/api/settings': {
+        get: {
+          tags: ['Settings'],
+          summary: 'Get workspace configuration and integration readiness',
+          responses: { '200': jsonResponse('Settings payload', { workspace: {}, users: [], envStatus: {} }) },
+        },
+        patch: {
+          tags: ['Settings'],
+          summary: 'Update workspace metadata',
+          requestBody: jsonRequestBody('SettingsDto', {
+            workspaceName: 'Engineering Operations Hub',
+            currentPhase: 'Phase 1 — Integrations & AI',
+          }),
+          responses: { '200': jsonResponse('Updated', { workspaceName: 'Engineering Operations Hub' }) },
+        },
+      },
+    },
+  };
+}
