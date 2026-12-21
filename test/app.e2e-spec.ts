@@ -30,6 +30,11 @@ describe('Health & Auth (e2e)', () => {
   it('/api/health (GET)', async () => {
     const res = await request(app.getHttpServer()).get('/api/health').expect(200);
     expect(res.body.status).toBe('ok');
+  });
+
+  it('/api/health/db (GET)', async () => {
+    const res = await request(app.getHttpServer()).get('/api/health/db').expect(200);
+    expect(res.body.status).toBe('ok');
     expect(res.body.database).toBe('connected');
   });
 
