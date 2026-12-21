@@ -1,9 +1,10 @@
 export default () => ({
   port: Number(process.env.PORT ?? 4000),
   nodeEnv: process.env.NODE_ENV ?? 'development',
+  frontendUrl: (process.env.FRONTEND_URL ?? 'http://localhost:3000').replace(/\/+$/, ''),
   corsOrigin: (process.env.CORS_ORIGIN ?? 'http://localhost:3000')
     .split(',')
-    .map((s) => s.trim())
+    .map((s) => s.trim().replace(/\/+$/, ''))
     .filter(Boolean),
   database: {
     url: process.env.DATABASE_URL ?? '',
@@ -16,6 +17,11 @@ export default () => ({
   },
   integrations: {
     githubToken: process.env.GITHUB_TOKEN ?? '',
+    githubClientId: process.env.GITHUB_CLIENT_ID ?? '',
+    githubClientSecret: process.env.GITHUB_CLIENT_SECRET ?? '',
+    githubOAuthRedirectUri:
+      process.env.GITHUB_OAUTH_REDIRECT_URI ??
+      'http://localhost:4000/api/github/oauth/callback',
     azureDevOpsPat: process.env.AZURE_DEVOPS_PAT ?? '',
     openAiApiKey: process.env.OPENAI_API_KEY ?? '',
     awsBedrockModelId: process.env.AWS_BEDROCK_MODEL_ID ?? '',
