@@ -16,6 +16,9 @@ export const envSchema = z.object({
     .string()
     .default('http://localhost:4000/api/github/oauth/callback'),
   AZURE_DEVOPS_PAT: z.string().optional(),
+  AZURE_DEVOPS_ORG: z.string().optional(),
+  GROQ_API_KEY: z.string().optional(),
+  GROQ_MODEL: z.string().default('openai/gpt-oss-120b'),
   OPENAI_API_KEY: z.string().optional(),
   AWS_BEDROCK_MODEL_ID: z.string().optional(),
 });

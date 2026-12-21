@@ -23,6 +23,9 @@ export default () => ({
       process.env.GITHUB_OAUTH_REDIRECT_URI ??
       'http://localhost:4000/api/github/oauth/callback',
     azureDevOpsPat: process.env.AZURE_DEVOPS_PAT ?? '',
+    azureDevOpsOrg: process.env.AZURE_DEVOPS_ORG ?? '',
+    groqApiKey: process.env.GROQ_API_KEY ?? '',
+    groqModel: process.env.GROQ_MODEL ?? 'openai/gpt-oss-120b',
     openAiApiKey: process.env.OPENAI_API_KEY ?? '',
     awsBedrockModelId: process.env.AWS_BEDROCK_MODEL_ID ?? '',
   },

@@ -30,6 +30,17 @@ export class PlatformModulesService {
         include: {
           owner: { select: { id: true, name: true, designation: true } },
           release: { select: { id: true, code: true, name: true } },
+          submodules: {
+            orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+            select: {
+              id: true,
+              name: true,
+              description: true,
+              status: true,
+              priority: true,
+              progress: true,
+            },
+          },
           _count: {
             select: {
               submodules: true,

@@ -34,6 +34,12 @@ services:
         sync: false
       - key: AZURE_DEVOPS_PAT
         sync: false
+      - key: AZURE_DEVOPS_ORG
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
       - key: OPENAI_API_KEY
         sync: false
       - key: AWS_BEDROCK_MODEL_ID

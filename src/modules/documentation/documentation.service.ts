@@ -57,7 +57,8 @@ export class DocumentationService {
       docsCount,
       workItemsCount,
       aiConfigured: Boolean(
-        this.configService.get<string>('integrations.openAiApiKey') ||
+        this.configService.get<string>('integrations.groqApiKey') ||
+          this.configService.get<string>('integrations.openAiApiKey') ||
           this.configService.get<string>('integrations.awsBedrockModelId'),
       ),
     };

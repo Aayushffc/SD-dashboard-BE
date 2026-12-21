@@ -17,8 +17,32 @@ export class RoadmapService {
               id: true,
               code: true,
               name: true,
+              shortDescription: true,
+              purpose: true,
               status: true,
+              priority: true,
               progress: true,
+              dependenciesNote: true,
+              owner: { select: { id: true, name: true } },
+              submodules: {
+                orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+                select: {
+                  id: true,
+                  name: true,
+                  description: true,
+                  status: true,
+                  priority: true,
+                  progress: true,
+                },
+              },
+              _count: {
+                select: {
+                  submodules: true,
+                  requirements: true,
+                  tasks: true,
+                  decisions: true,
+                },
+              },
             },
           },
           milestones: {

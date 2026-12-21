@@ -17,6 +17,12 @@ import type { RequestUser } from '../../common/interfaces/request-user.interface
 import {
   type ConnectRepoDto,
   connectRepoSchema,
+  type DispatchWorkflowDto,
+  dispatchWorkflowSchema,
+  type ImportDocsDto,
+  importDocsSchema,
+  type SavePatDto,
+  savePatSchema,
   type SyncRepoDto,
   syncRepoSchema,
 } from './dto/github.dto.js';
@@ -58,6 +64,22 @@ export class GithubController {
     return this.githubService.disconnectOAuth(user.id);
   }
 
+  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @Post('pat')
+  @HttpCode(200)
+  savePat(
+    @CurrentUser() user: RequestUser,
+    @Body({ schema: savePatSchema }) body: SavePatDto,
+  ) {
+    return this.githubService.savePatToken(user.id, body.token);
+  }
+
+  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @Delete('pat')
+  clearPat(@CurrentUser() user: RequestUser) {
+    return this.githubService.clearPatToken(user.id);
+  }
+
   @Get('available-repos')
   listAvailableRepos(@CurrentUser() user: RequestUser) {
     return this.githubService.listAccessibleRepos(user.id);
@@ -82,6 +104,65 @@ export class GithubController {
     @Body({ schema: syncRepoSchema }) body: SyncRepoDto,
   ) {
     return this.githubService.resync(user.id, id, body.token);
+  }
+
+  @Get('repos/:id/details')
+  getRepoDetails(@CurrentUser() user: RequestUser, @Param('id') id: string) {
+    return this.githubService.getRepoDetails(user.id, id);
+  }
+
+  @Get('repos/:id/file')
+  getRepoFile(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Query('path') filePath: string,
+  ) {
+    return this.githubService.getRepoFileContent(user.id, id, filePath ?? '');
+  }
+
+  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @Post('repos/:id/import-docs')
+  @HttpCode(200)
+  importDocs(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body({ schema: importDocsSchema }) body: ImportDocsDto,
+  ) {
+    return this.githubService.importRepoDocs(user.id, id, body);
+  }
+
+  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @Post('repos/:id/workflows/:workflowId/dispatch')
+  @HttpCode(200)
+  dispatchWorkflow(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Param('workflowId') workflowId: string,
+    @Body({ schema: dispatchWorkflowSchema }) body: DispatchWorkflowDto,
+  ) {
+    return this.githubService.dispatchWorkflow(user.id, id, workflowId, body);
+  }
+
+  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @Post('repos/:id/runs/:runId/rerun')
+  @HttpCode(200)
+  rerunWorkflowRun(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Param('runId') runId: string,
+  ) {
+    return this.githubService.rerunWorkflowRun(user.id, id, runId, false);
+  }
+
+  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @Post('repos/:id/runs/:runId/rerun-failed')
+  @HttpCode(200)
+  rerunFailedJobs(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Param('runId') runId: string,
+  ) {
+    return this.githubService.rerunWorkflowRun(user.id, id, runId, true);
   }
 
   @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
