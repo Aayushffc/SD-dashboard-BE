@@ -1,0 +1,668 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================================================
+// Enums
+// ============================================================================
+
+enum UserRole {
+  ADMIN
+  PROJECT_MANAGER
+  TEAM_MEMBER
+  VIEWER
+}
+
+enum ModuleStatus {
+  PROPOSED
+  PLANNED
+  IN_PROGRESS
+  IN_REVIEW
+  COMPLETED
+  ON_HOLD
+}
+
+enum Priority {
+  CRITICAL
+  HIGH
+  MEDIUM
+  LOW
+}
+
+enum ReleaseStatus {
+  PLANNED
+  IN_PROGRESS
+  COMPLETED
+  ON_HOLD
+}
+
+enum MilestoneStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  COMPLETED
+  DELAYED
+}
+
+enum RequirementType {
+  FUNCTIONAL
+  NON_FUNCTIONAL
+  TECHNICAL
+  SECURITY
+  INFRASTRUCTURE
+  INTEGRATION
+  UX_UI
+}
+
+enum RequirementStatus {
+  DRAFT
+  PROPOSED
+  APPROVED
+  IN_PROGRESS
+  COMPLETED
+  REJECTED
+}
+
+enum TaskHierarchyType {
+  EPIC
+  FEATURE
+  STORY
+  TASK
+  SUBTASK
+}
+
+enum TaskStatus {
+  BACKLOG
+  PLANNED
+  IN_PROGRESS
+  IN_REVIEW
+  COMPLETED
+}
+
+enum DocumentCategory {
+  PRODUCT_OVERVIEW
+  PLATFORM_ARCHITECTURE
+  TECHNOLOGY_STACK
+  DATABASE_DESIGN
+  API_DOCUMENTATION
+  MODULE_SPECIFICATIONS
+  INTEGRATION_DOCUMENTATION
+  SECURITY_ARCHITECTURE
+  DEVELOPMENT_GUIDELINES
+  DEPLOYMENT_DOCUMENTATION
+}
+
+enum StorageProvider {
+  DATABASE
+  S3
+}
+
+enum ProjectStatus {
+  ACTIVE
+  PLANNING
+  MAINTENANCE
+  ARCHIVED
+}
+
+enum WorkflowStatus {
+  DRAFT
+  ACTIVE
+  UNDER_REVIEW
+  ARCHIVED
+}
+
+enum IdeaStatus {
+  SUBMITTED
+  UNDER_DISCUSSION
+  APPROVED
+  REJECTED
+  PLANNED
+  IMPLEMENTED
+}
+
+enum DecisionStatus {
+  PROPOSED
+  UNDER_DISCUSSION
+  APPROVED
+  REJECTED
+  SUPERSEDED
+}
+
+enum ActivityAction {
+  MODULE_CREATED
+  MODULE_UPDATED
+  SUBMODULE_CREATED
+  SUBMODULE_UPDATED
+  SUBMODULE_DELETED
+  REQUIREMENT_CREATED
+  REQUIREMENT_UPDATED
+  TASK_CREATED
+  TASK_UPDATED
+  TASK_COMPLETED
+  TASK_DELETED
+  ROADMAP_UPDATED
+  MILESTONE_COMPLETED
+  DOCUMENTATION_CREATED
+  DOCUMENTATION_UPDATED
+  DECISION_RECORDED
+  TEAM_MEMBER_UPDATED
+  IDEA_CREATED
+  WORKFLOW_CREATED
+}
+
+// ============================================================================
+// Authentication & Team Models (Auth.js + RBAC)
+// ============================================================================
+
+model User {
+  id               String    @id @default(cuid())
+  name             String
+  email            String    @unique
+  emailVerified    DateTime?
+  image            String?
+  passwordHash     String?
+  role             UserRole  @default(TEAM_MEMBER)
+  designation      String?
+  responsibilities String?
+  isActive         Boolean   @default(true)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  accounts          Account[]
+  sessions          Session[]
+  ownedModules      PlatformModule[]   @relation("ModuleOwner")
+  ownedRequirements Requirement[]      @relation("RequirementOwner")
+  assignedTasks     Task[]             @relation("TaskAssignee")
+  authoredDocs      Document[]         @relation("DocumentAuthor")
+  docRevisions      DocumentRevision[] @relation("RevisionEditor")
+  uploadedFiles     Attachment[]       @relation("AttachmentUploader")
+  ownedWorkflows    WorkflowProcess[]  @relation("WorkflowOwner")
+  submittedIdeas    Idea[]             @relation("IdeaAuthor")
+  ownedDecisions    Decision[]         @relation("DecisionOwner")
+  ownedProjects     Project[]          @relation("ProjectOwner")
+  activities        ActivityLog[]      @relation("ActivityActor")
+}
+
+model Account {
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([provider, providerAccountId])
+}
+
+model Session {
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String
+  expires    DateTime
+
+  @@id([identifier, token])
+}
+
+// ============================================================================
+// Platform Modules & Submodules
+// ============================================================================
+
+model PlatformModule {
+  id                      String       @id @default(cuid())
+  code                    String       @unique
+  slug                    String       @unique
+  name                    String
+  shortDescription        String
+  description             String
+  purpose                 String
+  objectives              String?
+  functionalities         Json         @default("[]")
+  architectureNotes       String?
+  technicalConsiderations String?
+  dependenciesNote        String?
+  integrationRequirements String?
+  implementationNotes     String?
+  status                  ModuleStatus @default(PLANNED)
+  priority                Priority     @default(MEDIUM)
+  progress                Int          @default(0)
+  sortOrder               Int          @default(0)
+  createdAt               DateTime     @default(now())
+  updatedAt               DateTime     @updatedAt
+
+  ownerId   String?
+  owner     User?    @relation("ModuleOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  releaseId String?
+  release   Release? @relation(fields: [releaseId], references: [id], onDelete: SetNull)
+
+  submodules   Submodule[]
+  requirements Requirement[]
+  tasks        Task[]
+  documents    Document[]
+  workflows    WorkflowProcess[]
+  ideas        Idea[]
+  decisions    Decision[]
+  activities   ActivityLog[]
+
+  @@index([status, priority])
+}
+
+model Submodule {
+  id          String       @id @default(cuid())
+  name        String
+  description String
+  status      ModuleStatus @default(PLANNED)
+  priority    Priority     @default(MEDIUM)
+  progress    Int          @default(0)
+  sortOrder   Int          @default(0)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  moduleId String
+  module   PlatformModule @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+
+  tasks        Task[]
+  requirements Requirement[] @relation("SubmoduleRequirements")
+
+  @@index([moduleId])
+}
+
+// ============================================================================
+// Roadmap, Releases & Milestones
+// ============================================================================
+
+model Release {
+  id          String        @id @default(cuid())
+  code        String        @unique
+  name        String
+  description String
+  status      ReleaseStatus @default(PLANNED)
+  targetDate  DateTime?
+  sortOrder   Int           @default(0)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  milestones Milestone[]
+  modules    PlatformModule[]
+}
+
+model Milestone {
+  id          String          @id @default(cuid())
+  title       String
+  description String?
+  status      MilestoneStatus @default(NOT_STARTED)
+  targetDate  DateTime?
+  completedAt DateTime?
+  sortOrder   Int             @default(0)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  releaseId String
+  release   Release @relation(fields: [releaseId], references: [id], onDelete: Cascade)
+  tasks     Task[]
+
+  @@index([releaseId, status])
+}
+
+// ============================================================================
+// Requirements & Tasks
+// ============================================================================
+
+model Requirement {
+  id                 String            @id @default(cuid())
+  code               String            @unique
+  title              String
+  description        String
+  type               RequirementType   @default(FUNCTIONAL)
+  status             RequirementStatus @default(PROPOSED)
+  priority           Priority          @default(MEDIUM)
+  acceptanceCriteria String?
+  dependenciesNote   String?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  moduleId    String?
+  module      PlatformModule? @relation(fields: [moduleId], references: [id], onDelete: SetNull)
+  submoduleId String?
+  submodule   Submodule?      @relation("SubmoduleRequirements", fields: [submoduleId], references: [id], onDelete: SetNull)
+  ownerId     String?
+  owner       User?           @relation("RequirementOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+
+  tasks         Task[]
+  documents     Document[]
+  decisions     Decision[]
+  sourceIdea    Idea?
+
+  @@index([moduleId, status])
+}
+
+model Task {
+  id                  String            @id @default(cuid())
+  code                String            @unique
+  title               String
+  description         String?
+  implementationNotes String?
+  hierarchyType       TaskHierarchyType @default(TASK)
+  status              TaskStatus        @default(BACKLOG)
+  priority            Priority          @default(MEDIUM)
+  dueDate             DateTime?
+  dependenciesNote    String?
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+
+  moduleId      String?
+  module        PlatformModule? @relation(fields: [moduleId], references: [id], onDelete: SetNull)
+  submoduleId   String?
+  submodule     Submodule?      @relation(fields: [submoduleId], references: [id], onDelete: SetNull)
+  requirementId String?
+  requirement   Requirement?    @relation(fields: [requirementId], references: [id], onDelete: SetNull)
+  milestoneId   String?
+  milestone     Milestone?      @relation(fields: [milestoneId], references: [id], onDelete: SetNull)
+  assigneeId    String?
+  assignee      User?           @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+
+  parentTaskId String?
+  parentTask   Task?   @relation("TaskHierarchy", fields: [parentTaskId], references: [id], onDelete: SetNull)
+  subtasks     Task[]  @relation("TaskHierarchy")
+
+  @@index([status, priority])
+  @@index([moduleId])
+}
+
+// ============================================================================
+// Documentation, Revisions & Storage-Abstracted Attachments
+// ============================================================================
+
+model Document {
+  id        String           @id @default(cuid())
+  title     String
+  slug      String           @unique
+  category  DocumentCategory @default(PRODUCT_OVERVIEW)
+  content   String
+  version   Int              @default(1)
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+
+  moduleId      String?
+  module        PlatformModule? @relation(fields: [moduleId], references: [id], onDelete: SetNull)
+  projectId     String?
+  project       Project?        @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  requirementId String?
+  requirement   Requirement?    @relation(fields: [requirementId], references: [id], onDelete: SetNull)
+  authorId      String?
+  author        User?           @relation("DocumentAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+
+  revisions   DocumentRevision[]
+  attachments Attachment[]
+
+  @@index([category])
+}
+
+model DocumentRevision {
+  id        String   @id @default(cuid())
+  version   Int
+  content   String
+  summary   String?
+  createdAt DateTime @default(now())
+
+  documentId String
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  editedById String?
+  editedBy   User?    @relation("RevisionEditor", fields: [editedById], references: [id], onDelete: SetNull)
+}
+
+model Attachment {
+  id              String          @id @default(cuid())
+  fileName        String
+  mimeType        String
+  sizeBytes       Int
+  storageProvider StorageProvider @default(DATABASE)
+  storageKey      String
+  contentBytes    Bytes?
+  createdAt       DateTime        @default(now())
+
+  documentId   String?
+  document     Document? @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  uploadedById String?
+  uploadedBy   User?     @relation("AttachmentUploader", fields: [uploadedById], references: [id], onDelete: SetNull)
+}
+
+// ============================================================================
+// Workflows, Ideas & Architectural Decisions
+// ============================================================================
+
+model WorkflowProcess {
+  id                 String         @id @default(cuid())
+  title              String
+  description        String
+  steps              Json           @default("[]")
+  responsibleParties String?
+  status             WorkflowStatus @default(DRAFT)
+  documentation      String?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  moduleId String?
+  module   PlatformModule? @relation(fields: [moduleId], references: [id], onDelete: SetNull)
+  ownerId  String?
+  owner    User?           @relation("WorkflowOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+}
+
+model Idea {
+  id          String     @id @default(cuid())
+  title       String
+  description String
+  benefits    String?
+  reasoning   String?
+  status      IdeaStatus @default(SUBMITTED)
+  priority    Priority   @default(MEDIUM)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  moduleId               String?
+  module                 PlatformModule? @relation(fields: [moduleId], references: [id], onDelete: SetNull)
+  authorId               String?
+  author                 User?           @relation("IdeaAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+  convertedRequirementId String?         @unique
+  convertedRequirement   Requirement?    @relation(fields: [convertedRequirementId], references: [id], onDelete: SetNull)
+}
+
+model Decision {
+  id                     String         @id @default(cuid())
+  code                   String         @unique
+  title                  String
+  topic                  String
+  description            String
+  proposedSolution       String?
+  alternativesConsidered String?
+  reasoning              String?
+  finalDecision          String?
+  status                 DecisionStatus @default(PROPOSED)
+  decisionDate           DateTime       @default(now())
+  createdAt              DateTime       @default(now())
+  updatedAt              DateTime       @updatedAt
+
+  moduleId      String?
+  module        PlatformModule? @relation(fields: [moduleId], references: [id], onDelete: SetNull)
+  requirementId String?
+  requirement   Requirement?    @relation(fields: [requirementId], references: [id], onDelete: SetNull)
+  ownerId       String?
+  owner         User?           @relation("DecisionOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+
+  @@index([status, moduleId])
+}
+
+// ============================================================================
+// Activity History & Workspace Settings
+// ============================================================================
+
+model ActivityLog {
+  id          String         @id @default(cuid())
+  action      ActivityAction
+  entityType  String
+  entityId    String
+  entityTitle String
+  summary     String
+  metadata    Json?
+  createdAt   DateTime       @default(now())
+
+  moduleId String?
+  module   PlatformModule? @relation(fields: [moduleId], references: [id], onDelete: SetNull)
+  actorId  String?
+  actor    User?           @relation("ActivityActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt(sort: Desc)])
+  @@index([moduleId])
+}
+
+model WorkspaceSetting {
+  id              String   @id @default("default")
+  workspaceName   String   @default("Engineering Operations Hub")
+  currentPhase    String   @default("Phase 0 — Foundation Workspace")
+  description     String?
+  defaultTimezone String   @default("UTC")
+  updatedAt       DateTime @updatedAt
+}
+
+// ============================================================================
+// Operational Projects, GitHub & Actions, and Azure DevOps Sync
+// ============================================================================
+
+model Project {
+  id          String        @id @default(cuid())
+  code        String        @unique
+  name        String
+  description String?
+  status      ProjectStatus @default(ACTIVE)
+  techStack   String?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  ownerId String?
+  owner   User?   @relation("ProjectOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+
+  repositories    RepositoryConnection[]
+  azureConnection AzureDevOpsConnection?
+  azureWorkItems  AzureWorkItem[]
+  documents       Document[]
+}
+
+model RepositoryConnection {
+  id            String    @id @default(cuid())
+  provider      String    @default("GITHUB")
+  owner         String
+  repo          String
+  fullName      String    @unique
+  defaultBranch String    @default("main")
+  url           String
+  description   String?
+  isPrivate     Boolean   @default(false)
+  starsCount    Int       @default(0)
+  openPrCount   Int       @default(0)
+  readmeContent String?
+  readmeSyncedAt DateTime?
+  lastSyncedAt  DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  projectId String?
+  project   Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  workflowRuns GitHubWorkflowRun[]
+  pullRequests GitHubPullRequest[]
+
+  @@index([projectId])
+}
+
+model GitHubWorkflowRun {
+  id           String    @id @default(cuid())
+  githubRunId  String
+  name         String
+  branch       String?
+  commitSha    String?
+  event        String?
+  status       String
+  conclusion   String?
+  htmlUrl      String
+  runNumber    Int?
+  startedAt    DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  repositoryId String
+  repository   RepositoryConnection @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  @@unique([repositoryId, githubRunId])
+  @@index([repositoryId, startedAt(sort: Desc)])
+}
+
+model GitHubPullRequest {
+  id           String   @id @default(cuid())
+  prNumber     Int
+  title        String
+  author       String?
+  state        String
+  sourceBranch String?
+  targetBranch String?
+  htmlUrl      String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  repositoryId String
+  repository   RepositoryConnection @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  @@unique([repositoryId, prNumber])
+  @@index([repositoryId, state])
+}
+
+model AzureDevOpsConnection {
+  id            String    @id @default(cuid())
+  organization  String
+  azureProject  String
+  lastSyncedAt  DateTime?
+  workItemCount Int       @default(0)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  projectId String  @unique
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+}
+
+model AzureWorkItem {
+  id           String   @id @default(cuid())
+  externalId   Int
+  title        String
+  workItemType String
+  state        String
+  assignedTo   String?
+  priority     Int?
+  url          String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, externalId])
+  @@index([projectId, state])
+}

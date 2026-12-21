@@ -1,0 +1,135 @@
+import {
+  ForbiddenException,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
+import bcrypt from 'bcryptjs';
+import type { RequestUser } from '../../common/interfaces/request-user.interface.js';
+import { PrismaService } from '../../database/prisma.service.js';
+import type { LoginDto } from './dto/login.dto.js';
+import type { OAuthSyncDto } from './dto/oauth-sync.dto.js';
+
+// Precomputed dummy bcrypt hash so unknown-email login checks take constant time.
+const DUMMY_BCRYPT_HASH =
+  '$2b$12$CwTycUXWue0Thq9StjUM0uJ8u1qW1w6kA6Q8oM1gB2W3xW8sK6V8e';
+
+@Injectable()
+export class AuthService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly jwtService: JwtService,
+    private readonly configService: ConfigService,
+  ) {}
+
+  async login(dto: LoginDto): Promise<{ accessToken: string; user: RequestUser }> {
+    const email = dto.email.toLowerCase().trim();
+    const found = await this.prisma.user.findUnique({
+      where: { email },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        passwordHash: true,
+        role: true,
+        designation: true,
+        isActive: true,
+      },
+    });
+
+    const passwordMatches = await bcrypt.compare(
+      dto.password,
+      found?.passwordHash ?? DUMMY_BCRYPT_HASH,
+    );
+
+    if (!found || !found.isActive || !found.passwordHash || !passwordMatches) {
+      throw new UnauthorizedException('Invalid email or password');
+    }
+
+    const user: RequestUser = {
+      id: found.id,
+      name: found.name,
+      email: found.email,
+      role: found.role,
+      designation: found.designation,
+      isActive: found.isActive,
+    };
+
+    const accessToken = await this.signAccessToken(user);
+    return { accessToken, user };
+  }
+
+  async oauthSync(
+    internalSecretHeader: string | undefined,
+    dto: OAuthSyncDto,
+  ): Promise<{ accessToken: string; user: RequestUser }> {
+    const expectedSecret = this.configService.get<string>('auth.internalApiSecret');
+    if (!expectedSecret || internalSecretHeader !== expectedSecret) {
+      throw new ForbiddenException('Invalid internal sync secret');
+    }
+
+    const email = dto.email.toLowerCase().trim();
+    let existing = await this.prisma.user.findUnique({
+      where: { email },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        designation: true,
+        isActive: true,
+      },
+    });
+
+    if (!existing) {
+      existing = await this.prisma.user.create({
+        data: {
+          email,
+          name: dto.name || email.split('@')[0],
+          image: dto.image ?? null,
+          role: 'TEAM_MEMBER',
+          isActive: true,
+        },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          designation: true,
+          isActive: true,
+        },
+      });
+    } else if (!existing.isActive) {
+      throw new UnauthorizedException('Account is inactive');
+    }
+
+    await this.prisma.account.upsert({
+      where: {
+        provider_providerAccountId: {
+          provider: dto.provider,
+          providerAccountId: dto.providerAccountId,
+        },
+      },
+      update: { userId: existing.id },
+      create: {
+        userId: existing.id,
+        type: 'oauth',
+        provider: dto.provider,
+        providerAccountId: dto.providerAccountId,
+      },
+    });
+
+    const accessToken = await this.signAccessToken(existing);
+    return { accessToken, user: existing };
+  }
+
+  private async signAccessToken(user: RequestUser): Promise<string> {
+    const secret = this.configService.get<string>('auth.jwtSecret');
+    const expiresIn = (this.configService.get<string>('auth.jwtExpiresIn') ?? '7d') as `${number}${'d' | 'h' | 'm' | 's'}`;
+    return this.jwtService.signAsync(
+      { sub: user.id, email: user.email },
+      { secret, expiresIn },
+    );
+  }
+}

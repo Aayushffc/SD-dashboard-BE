@@ -1,13 +1,36 @@
-import { Controller, Get } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { Roles } from '../../common/decorators/roles.decorator.js';
+import { type CreateUserDto, createUserSchema } from './dto/create-user.dto.js';
+import { type QueryUsersDto, queryUsersSchema } from './dto/query-users.dto.js';
+import { type UpdateUserDto, updateUserSchema } from './dto/update-user.dto.js';
 import { UsersService } from './users.service.js';
 
 @Controller('users')
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
-  @Get('getall')
-  anything() {
-    
-    return this.usersService.findAll();
+  @Get()
+  findAll(@Query({ schema: queryUsersSchema }) query: QueryUsersDto) {
+    return this.usersService.findAll(query);
+  }
+
+  @Get(':id')
+  findOne(@Param('id') id: string) {
+    return this.usersService.findOne(id);
+  }
+
+  @Roles('ADMIN')
+  @Post()
+  create(@Body({ schema: createUserSchema }) body: CreateUserDto) {
+    return this.usersService.create(body);
+  }
+
+  @Roles('ADMIN')
+  @Patch(':id')
+  update(
+    @Param('id') id: string,
+    @Body({ schema: updateUserSchema }) body: UpdateUserDto,
+  ) {
+    return this.usersService.update(id, body);
   }
 }
