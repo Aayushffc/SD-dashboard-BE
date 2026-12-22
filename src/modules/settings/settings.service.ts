@@ -36,11 +36,24 @@ export class SettingsService {
       },
       users,
       envStatus: {
+        githubOAuth: Boolean(
+          this.configService.get<string>('integrations.githubClientId') &&
+            this.configService.get<string>('integrations.githubClientSecret'),
+        ),
         githubToken: Boolean(this.configService.get<string>('integrations.githubToken')),
         azurePat: Boolean(this.configService.get<string>('integrations.azureDevOpsPat')),
-        openAiKey: Boolean(this.configService.get<string>('integrations.openAiApiKey')),
-        bedrockConfigured: Boolean(
-          this.configService.get<string>('integrations.awsBedrockModelId'),
+        azureOrg: this.configService.get<string>('integrations.azureDevOpsOrg') || null,
+        groqConfigured: Boolean(this.configService.get<string>('integrations.groqApiKey')),
+        groqModel:
+          this.configService.get<string>('integrations.groqModel') || 'openai/gpt-oss-120b',
+        smtpConfigured: Boolean(
+          this.configService.get<string>('integrations.smtpHost') &&
+            this.configService.get<string>('integrations.smtpUser') &&
+            this.configService.get<string>('integrations.smtpPass'),
+        ),
+        smtpFrom: this.configService.get<string>('integrations.smtpFrom') || null,
+        teamsWebhookConfigured: Boolean(
+          this.configService.get<string>('integrations.teamsWebhookUrl'),
         ),
       },
     };
@@ -53,12 +66,14 @@ export class SettingsService {
         workspaceName: dto.workspaceName,
         currentPhase: dto.currentPhase,
         description: dto.description || null,
+        ...(dto.defaultTimezone ? { defaultTimezone: dto.defaultTimezone } : {}),
       },
       create: {
         id: 'default',
         workspaceName: dto.workspaceName,
         currentPhase: dto.currentPhase,
         description: dto.description || null,
+        defaultTimezone: dto.defaultTimezone || 'Asia/Kolkata',
       },
     });
   }

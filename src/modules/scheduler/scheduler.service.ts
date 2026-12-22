@@ -270,16 +270,12 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     const smtpPass = this.config.get<string>('integrations.smtpPass') ?? '';
     const smtpFrom = this.config.get<string>('integrations.smtpFrom') ?? 'engops@internal.local';
     const teamsWebhookUrl = this.config.get<string>('integrations.teamsWebhookUrl') ?? '';
-    const msTenant = this.config.get<string>('integrations.microsoftTenantId') ?? '';
-    const msClient = this.config.get<string>('integrations.microsoftClientId') ?? '';
-    const msSecret = this.config.get<string>('integrations.microsoftClientSecret') ?? '';
 
     return {
       smtpConfigured: Boolean(smtpHost && smtpUser && smtpPass),
       smtpHost: smtpHost || null,
       smtpFrom,
       teamsWebhookConfigured: Boolean(teamsWebhookUrl),
-      microsoftGraphConfigured: Boolean(msTenant && msClient && msSecret),
     };
   }
 
@@ -1508,152 +1504,73 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
         this.config.get<string>('integrations.teamsWebhookUrl') ||
         '';
 
-      if (webhookUrl) {
-        try {
-          const isWorkflowWebhook =
-            webhookUrl.includes('logic.azure.com') ||
-            webhookUrl.includes('powerplatform.com') ||
-            webhookUrl.includes('powerautomate');
+      if (!webhookUrl) {
+        return {
+          ok: true,
+          message:
+            'Simulated Teams delivery (add a Teams Workflows Webhook URL for live dispatch)',
+        };
+      }
 
-          const payload = isWorkflowWebhook
-            ? {
-                type: 'message',
-                attachments: [
+      try {
+        const payload = {
+          type: 'message',
+          attachments: [
+            {
+              contentType: 'application/vnd.microsoft.card.adaptive',
+              contentUrl: null,
+              content: {
+                $schema: 'http://adaptivecards.io/schemas/adaptive-card.json',
+                type: 'AdaptiveCard',
+                version: '1.4',
+                body: [
                   {
-                    contentType: 'application/vnd.microsoft.card.adaptive',
-                    contentUrl: null,
-                    content: {
-                      $schema: 'http://adaptivecards.io/schemas/adaptive-card.json',
-                      type: 'AdaptiveCard',
-                      version: '1.4',
-                      body: [
-                        {
-                          type: 'TextBlock',
-                          text: params.subject,
-                          weight: 'Bolder',
-                          size: 'Medium',
-                          wrap: true,
-                        },
-                        {
-                          type: 'TextBlock',
-                          text: `${params.projectName} · ${params.contentType}`,
-                          isSubtle: true,
-                          spacing: 'None',
-                          wrap: true,
-                        },
-                        {
-                          type: 'TextBlock',
-                          text: params.body,
-                          wrap: true,
-                        },
-                      ],
-                    },
+                    type: 'TextBlock',
+                    text: params.subject,
+                    weight: 'Bolder',
+                    size: 'Medium',
+                    wrap: true,
                   },
-                ],
-              }
-            : {
-                '@type': 'MessageCard',
-                '@context': 'http://schema.org/extensions',
-                themeColor: '0F172A',
-                summary: params.subject,
-                sections: [
                   {
-                    activityTitle: params.subject,
-                    activitySubtitle: `${params.projectName} · ${params.contentType}`,
+                    type: 'TextBlock',
+                    text: `${params.projectName} · ${params.contentType}`,
+                    isSubtle: true,
+                    spacing: 'None',
+                    wrap: true,
+                  },
+                  {
+                    type: 'TextBlock',
                     text: params.body,
-                    markdown: true,
+                    wrap: true,
                   },
                 ],
-              };
-          const res = await fetch(webhookUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-          });
-          if (!res.ok) {
-            const text = await res.text().catch(() => '');
-            return {
-              ok: false,
-              error: `Teams webhook HTTP ${res.status}${text ? `: ${text.slice(0, 140)}` : ''}`,
-            };
-          }
-          return {
-            ok: true,
-            message: `Delivered to Microsoft Teams channel (${params.destination?.name ?? 'Webhook'})`,
-          };
-        } catch (err) {
-          return {
-            ok: false,
-            error: err instanceof Error ? err.message : 'Teams webhook request failed',
-          };
-        }
-      }
-
-      const tenantId = this.config.get<string>('integrations.microsoftTenantId') ?? '';
-      const clientId = this.config.get<string>('integrations.microsoftClientId') ?? '';
-      const clientSecret = this.config.get<string>('integrations.microsoftClientSecret') ?? '';
-      const teamId = params.destination?.teamsTeamId ?? '';
-      const channelId = params.destination?.teamsChannelId ?? '';
-
-      if (tenantId && clientId && clientSecret && teamId && channelId) {
-        try {
-          const tokenRes = await fetch(
-            `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-              body: new URLSearchParams({
-                client_id: clientId,
-                client_secret: clientSecret,
-                scope: 'https://graph.microsoft.com/.default',
-                grant_type: 'client_credentials',
-              }),
-            },
-          );
-          if (!tokenRes.ok) {
-            return { ok: false, error: `Microsoft Graph auth failed (${tokenRes.status})` };
-          }
-          const tokenJson = (await tokenRes.json()) as { access_token?: string };
-          if (!tokenJson.access_token) {
-            return { ok: false, error: 'Missing access_token from Microsoft Graph' };
-          }
-          const msgRes = await fetch(
-            `https://graph.microsoft.com/v1.0/teams/${teamId}/channels/${channelId}/messages`,
-            {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${tokenJson.access_token}`,
-                'Content-Type': 'application/json',
               },
-              body: JSON.stringify({
-                subject: params.subject,
-                body: {
-                  contentType: 'html',
-                  content: `<p><strong>${params.projectName} · ${params.contentType}</strong></p><pre>${params.body.replace(/</g, '&lt;')}</pre>`,
-                },
-              }),
             },
-          );
-          if (!msgRes.ok) {
-            return { ok: false, error: `Microsoft Graph send failed (${msgRes.status})` };
-          }
-          return {
-            ok: true,
-            message: `Delivered via Microsoft Graph to channel ${channelId}`,
-          };
-        } catch (err) {
+          ],
+        };
+
+        const res = await fetch(webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          const text = await res.text().catch(() => '');
           return {
             ok: false,
-            error: err instanceof Error ? err.message : 'Microsoft Graph delivery failed',
+            error: `Teams webhook HTTP ${res.status}${text ? `: ${text.slice(0, 140)}` : ''}`,
           };
         }
+        return {
+          ok: true,
+          message: `Delivered to Microsoft Teams channel (${params.destination?.name ?? 'Workflows Webhook'})`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Teams webhook request failed',
+        };
       }
-
-      return {
-        ok: true,
-        message:
-          'Simulated Teams delivery (add a Teams Webhook URL or Microsoft Graph credentials for live dispatch)',
-      };
     }
 
     return { ok: false, error: `Unsupported channel type: ${String(params.channelType)}` };

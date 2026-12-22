@@ -19,17 +19,12 @@ export const envSchema = z.object({
   AZURE_DEVOPS_ORG: z.string().optional(),
   GROQ_API_KEY: z.string().optional(),
   GROQ_MODEL: z.string().default('openai/gpt-oss-120b'),
-  OPENAI_API_KEY: z.string().optional(),
-  AWS_BEDROCK_MODEL_ID: z.string().optional(),
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.coerce.number().int().positive().default(587),
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
   SMTP_FROM: z.string().optional(),
   TEAMS_WEBHOOK_URL: z.string().optional(),
-  MICROSOFT_TENANT_ID: z.string().optional(),
-  MICROSOFT_CLIENT_ID: z.string().optional(),
-  MICROSOFT_CLIENT_SECRET: z.string().optional(),
 });
 
 export type EnvConfig = z.infer<typeof envSchema>;
