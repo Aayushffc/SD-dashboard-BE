@@ -154,6 +154,170 @@ enum ActivityAction {
   DELIVERY_SCHEDULED
   DELIVERY_SENT
   DELIVERY_FAILED
+  RELEASE_CREATED
+  RELEASE_PUBLISHED
+}
+
+enum DeliveryContentType {
+  MOM
+  DAILY_UPDATE
+  WEEKLY_REPORT
+  RELEASE_NOTES
+  QA_REPORT
+  SECURITY_REPORT
+  ANNOUNCEMENT
+  REMINDER
+  DEPLOYMENT_NOTIFICATION
+  INCIDENT_NOTIFICATION
+  CUSTOM
+}
+
+enum DeliveryChannelType {
+  EMAIL
+  MICROSOFT_TEAMS
+  DASHBOARD
+}
+
+enum ScheduleFrequency {
+  ONCE
+  DAILY
+  WEEKDAYS
+  WEEKLY
+  MONTHLY
+  CUSTOM
+}
+
+enum ScheduleStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  COMPLETED
+  CANCELLED
+}
+
+enum DeliveryStatus {
+  QUEUED
+  PROCESSING
+  SENT
+  FAILED
+  PARTIALLY_FAILED
+  RETRY_SCHEDULED
+  CANCELLED
+  AWAITING_APPROVAL
+}
+
+enum AutomationEventType {
+  PR_MERGED
+  RELEASE_CREATED
+  DEPLOYMENT_SUCCEEDED
+  DEPLOYMENT_FAILED
+  TICKET_READY_FOR_QA
+  QA_COMPLETED
+  SECURITY_SCAN_COMPLETED
+  REQUIREMENT_APPROVED
+  TASK_OVERDUE
+  INCIDENT_CREATED
+}
+
+enum ProjectReleaseType {
+  MAJOR
+  MINOR
+  PATCH
+  HOTFIX
+  BETA
+  INTERNAL
+}
+
+enum ProjectReleaseEnvironment {
+  DEVELOPMENT
+  STAGING
+  PRODUCTION
+  INTERNAL
+}
+
+enum ProjectReleaseStatus {
+  DRAFT
+  COLLECTING_CHANGES
+  NOTES_GENERATED
+  UNDER_REVIEW
+  APPROVED
+  READY_TO_PUBLISH
+  PUBLISHED
+  PARTIALLY_PUBLISHED
+  ARCHIVED
+}
+
+enum DeploymentState {
+  NOT_DEPLOYED
+  DEPLOYING
+  DEPLOYED
+  FAILED
+}
+
+enum QaSignOffStatus {
+  NOT_REQUESTED
+  PENDING
+  PASSED
+  FAILED
+}
+
+enum ReleaseChangeCategory {
+  NEW_FEATURES
+  IMPROVEMENTS
+  BUG_FIXES
+  PERFORMANCE
+  SECURITY
+  INFRASTRUCTURE
+  BREAKING_CHANGES
+  DEPRECATED
+  KNOWN_ISSUES
+  INTERNAL_CHANGES
+}
+
+enum ReleaseChangeSourceType {
+  GITHUB_PR
+  GITHUB_COMMIT
+  AZURE_WORK_ITEM
+  MANUAL
+  CICD
+}
+
+enum ReleaseNoteAudience {
+  TECHNICAL
+  BUSINESS
+  USER_FACING
+  INTERNAL
+  EXECUTIVE
+}
+
+enum ReleaseNoteVisibility {
+  INTERNAL_ONLY
+  PUBLIC
+}
+
+enum ReleasePublicationStatus {
+  QUEUED
+  PUBLISHING
+  PUBLISHED
+  FAILED
+  PARTIALLY_PUBLISHED
+  AWAITING_APPROVAL
+  CANCELLED
+}
+
+enum ReleasePublishTarget {
+  INTERNAL_CHANGELOG
+  GITHUB_RELEASE
+  EMAIL
+  MICROSOFT_TEAMS
+  DASHBOARD
+}
+
+enum ReleaseApprovalDecision {
+  PENDING
+  APPROVED
+  REJECTED
+  CHANGES_REQUESTED
 }
 
 // ============================================================================
@@ -193,6 +357,13 @@ model User {
   triggeredDeliveries DeliveryExecution[] @relation("DeliveryTriggerUser")
   approvedDeliveries  DeliveryExecution[] @relation("DeliveryApprover")
   createdAutomationRules AutomationRule[] @relation("RuleCreator")
+  ownedProjectReleases   ProjectRelease[]            @relation("ReleaseOwner")
+  editedReleaseNotes     ProjectReleaseNote[]        @relation("ReleaseNoteEditor")
+  releaseNoteVersions    ProjectReleaseNoteVersion[] @relation("ReleaseNoteVersionCreator")
+  releaseApprovals       ProjectReleaseApproval[]    @relation("ReleaseReviewer")
+  releasePublications    ProjectReleasePublication[] @relation("ReleasePublisher")
+  releaseTemplates       ReleaseTemplate[]           @relation("ReleaseTemplateCreator")
+  releaseActivities      ReleaseActivityLog[]        @relation("ReleaseActivityActor")
 }
 
 model Account {
@@ -579,6 +750,8 @@ model Project {
   schedules       DeliverySchedule[]
   deliveries      DeliveryExecution[]
   automationRules AutomationRule[]
+  projectReleases ProjectRelease[]
+  releaseTemplates ReleaseTemplate[]
 }
 
 model RepositoryConnection {
@@ -594,9 +767,11 @@ model RepositoryConnection {
   starsCount    Int       @default(0)
   openPrCount   Int       @default(0)
   readmeContent String?
-  readmeSyncedAt DateTime?
-  lastSyncedAt  DateTime?
-  createdAt     DateTime  @default(now())
+  readmeSyncedAt      DateTime?
+  lastSyncedAt        DateTime?
+  autoReleaseOnPush   Boolean   @default(false)
+  autoReleaseBranches String[]  @default(["main", "master", "staging", "dev"])
+  createdAt           DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
   projectId String?
@@ -604,6 +779,7 @@ model RepositoryConnection {
 
   workflowRuns GitHubWorkflowRun[]
   pullRequests GitHubPullRequest[]
+  releases     ProjectRelease[]
 
   @@index([projectId])
 }
@@ -685,54 +861,6 @@ model AzureWorkItem {
 // Scheduling & Automated Delivery Module
 // ============================================================================
 
-enum DeliveryContentType {
-  MOM
-  DAILY_UPDATE
-  WEEKLY_REPORT
-  RELEASE_NOTES
-  QA_REPORT
-  SECURITY_REPORT
-  ANNOUNCEMENT
-  REMINDER
-  DEPLOYMENT_NOTIFICATION
-  INCIDENT_NOTIFICATION
-  CUSTOM
-}
-
-enum DeliveryChannelType {
-  EMAIL
-  MICROSOFT_TEAMS
-  DASHBOARD
-}
-
-enum ScheduleFrequency {
-  ONCE
-  DAILY
-  WEEKDAYS
-  WEEKLY
-  MONTHLY
-  CUSTOM
-}
-
-enum ScheduleStatus {
-  DRAFT
-  ACTIVE
-  PAUSED
-  COMPLETED
-  CANCELLED
-}
-
-enum DeliveryStatus {
-  QUEUED
-  PROCESSING
-  SENT
-  FAILED
-  PARTIALLY_FAILED
-  RETRY_SCHEDULED
-  CANCELLED
-  AWAITING_APPROVAL
-}
-
 model ContentTemplate {
   id              String              @id @default(cuid())
   name            String
@@ -784,6 +912,7 @@ model DeliveryDestination {
   scheduleLinks DeliveryScheduleDestination[]
   ruleLinks     AutomationRuleDestination[]
   attempts      DeliveryAttempt[]
+  releasePublications ProjectReleasePublication[]
 
   @@index([channelType, isActive])
   @@index([projectId])
@@ -900,19 +1029,6 @@ model DeliveryAttempt {
   @@index([status, nextRetryAt])
 }
 
-enum AutomationEventType {
-  PR_MERGED
-  RELEASE_CREATED
-  DEPLOYMENT_SUCCEEDED
-  DEPLOYMENT_FAILED
-  TICKET_READY_FOR_QA
-  QA_COMPLETED
-  SECURITY_SCAN_COMPLETED
-  REQUIREMENT_APPROVED
-  TASK_OVERDUE
-  INCIDENT_CREATED
-}
-
 model AutomationRule {
   id              String              @id @default(cuid())
   name            String
@@ -953,4 +1069,215 @@ model AutomationRuleDestination {
   destination DeliveryDestination @relation(fields: [destinationId], references: [id], onDelete: Cascade)
 
   @@unique([ruleId, destinationId])
+}
+
+// ============================================================================
+// Release Notes Generation & Publishing Module
+// ============================================================================
+
+model ReleaseTemplate {
+  id              String                  @id @default(cuid())
+  name            String
+  slug            String                  @unique
+  description     String?
+  releaseType     ProjectReleaseType?
+  defaultAudience ReleaseNoteAudience     @default(INTERNAL)
+  categories      ReleaseChangeCategory[]
+  templateBody    String
+  requireApproval Boolean                 @default(true)
+  isSystem        Boolean                 @default(false)
+  createdAt       DateTime                @default(now())
+  updatedAt       DateTime                @updatedAt
+
+  projectId   String?
+  project     Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  createdById String?
+  createdBy   User?    @relation("ReleaseTemplateCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  notes ProjectReleaseNote[]
+
+  @@index([projectId])
+}
+
+model ProjectRelease {
+  id                   String                    @id @default(cuid())
+  name                 String
+  version              String
+  releaseType          ProjectReleaseType        @default(MINOR)
+  environment          ProjectReleaseEnvironment @default(PRODUCTION)
+  status               ProjectReleaseStatus      @default(DRAFT)
+  deploymentStatus     DeploymentState           @default(NOT_DEPLOYED)
+  qaSignOffStatus      QaSignOffStatus           @default(NOT_REQUESTED)
+  qaSummary            String?
+  linkedRequirements   String[]
+  sourceBranch         String?
+  previousVersion      String?
+  targetTag            String?
+  commitRange          String?
+  buildNumber          String?
+  deploymentUrl        String?
+  plannedDate          DateTime?
+  deployedAt           DateTime?
+  publishedAt          DateTime?
+  changesSnapshotAt    DateTime?
+  isChangesLocked      Boolean                   @default(false)
+  completenessWarnings Json?
+  createdAt            DateTime                  @default(now())
+  updatedAt            DateTime                  @updatedAt
+
+  projectId         String
+  project           Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  repositoryId      String?
+  repository        RepositoryConnection? @relation(fields: [repositoryId], references: [id], onDelete: SetNull)
+  previousReleaseId String?
+  previousRelease   ProjectRelease?       @relation("ReleaseHistoryChain", fields: [previousReleaseId], references: [id], onDelete: SetNull)
+  nextReleases      ProjectRelease[]      @relation("ReleaseHistoryChain")
+  ownerId           String?
+  owner             User?                 @relation("ReleaseOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+
+  changes      ProjectReleaseChange[]
+  notes        ProjectReleaseNote[]
+  approvals    ProjectReleaseApproval[]
+  publications ProjectReleasePublication[]
+  activities   ReleaseActivityLog[]
+
+  @@unique([projectId, version, environment])
+  @@index([projectId, status])
+  @@index([createdAt(sort: Desc)])
+}
+
+model ProjectReleaseChange {
+  id                  String                  @id @default(cuid())
+  sourceType          ReleaseChangeSourceType
+  category            ReleaseChangeCategory   @default(IMPROVEMENTS)
+  aiSuggestedCategory ReleaseChangeCategory?
+  visibility          ReleaseNoteVisibility   @default(INTERNAL_ONLY)
+  title               String
+  description         String?
+  aiSummary           String?
+  author              String?
+  externalRef         String?
+  externalUrl         String?
+  commitSha           String?
+  prNumber            Int?
+  workItemId          Int?
+  isManual            Boolean                 @default(false)
+  isExcluded          Boolean                 @default(false)
+  rawMetadata         Json?
+  createdAt           DateTime                @default(now())
+  updatedAt           DateTime                @updatedAt
+
+  releaseId String
+  release   ProjectRelease @relation(fields: [releaseId], references: [id], onDelete: Cascade)
+
+  @@index([releaseId, category])
+  @@index([releaseId, isExcluded])
+}
+
+model ProjectReleaseNote {
+  id              String                @id @default(cuid())
+  audience        ReleaseNoteAudience   @default(INTERNAL)
+  visibility      ReleaseNoteVisibility @default(INTERNAL_ONLY)
+  title           String
+  summary         String
+  markdownContent String
+  sectionsJson    Json?
+  versionNumber   Int                   @default(1)
+  isApproved      Boolean               @default(false)
+  approvedVersion Int?
+  lastGeneratedAt DateTime?
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+
+  releaseId  String
+  release    ProjectRelease   @relation(fields: [releaseId], references: [id], onDelete: Cascade)
+  templateId String?
+  template   ReleaseTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  editedById String?
+  editedBy   User?            @relation("ReleaseNoteEditor", fields: [editedById], references: [id], onDelete: SetNull)
+
+  versions     ProjectReleaseNoteVersion[]
+  approvals    ProjectReleaseApproval[]
+  publications ProjectReleasePublication[]
+
+  @@unique([releaseId, audience])
+}
+
+model ProjectReleaseNoteVersion {
+  id              String   @id @default(cuid())
+  versionNumber   Int
+  title           String
+  summary         String
+  markdownContent String
+  sectionsJson    Json?
+  changeSummary   String?
+  createdAt       DateTime @default(now())
+
+  noteId      String
+  note        ProjectReleaseNote @relation(fields: [noteId], references: [id], onDelete: Cascade)
+  createdById String?
+  createdBy   User?              @relation("ReleaseNoteVersionCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@unique([noteId, versionNumber])
+}
+
+model ProjectReleaseApproval {
+  id          String                  @id @default(cuid())
+  noteVersion Int
+  decision    ReleaseApprovalDecision @default(PENDING)
+  comment     String?
+  decidedAt   DateTime?
+  createdAt   DateTime                @default(now())
+
+  releaseId  String
+  release    ProjectRelease      @relation(fields: [releaseId], references: [id], onDelete: Cascade)
+  noteId     String?
+  note       ProjectReleaseNote? @relation(fields: [noteId], references: [id], onDelete: SetNull)
+  reviewerId String?
+  reviewer   User?               @relation("ReleaseReviewer", fields: [reviewerId], references: [id], onDelete: SetNull)
+
+  @@index([releaseId, decision])
+}
+
+model ProjectReleasePublication {
+  id                   String                   @id @default(cuid())
+  noteVersion          Int
+  targetType           ReleasePublishTarget
+  targetName           String
+  schedulerExecutionId String?
+  status               ReleasePublicationStatus @default(QUEUED)
+  idempotencyKey       String                   @unique
+  externalUrl          String?
+  externalReleaseId    String?
+  providerResponse     String?
+  errorMessage         String?
+  attemptCount         Int                      @default(0)
+  publishedAt          DateTime?
+  createdAt            DateTime                 @default(now())
+  updatedAt            DateTime                 @updatedAt
+
+  releaseId     String
+  release       ProjectRelease       @relation(fields: [releaseId], references: [id], onDelete: Cascade)
+  noteId        String?
+  note          ProjectReleaseNote?  @relation(fields: [noteId], references: [id], onDelete: SetNull)
+  destinationId String?
+  destination   DeliveryDestination? @relation(fields: [destinationId], references: [id], onDelete: SetNull)
+  publishedById String?
+  publishedBy   User?                @relation("ReleasePublisher", fields: [publishedById], references: [id], onDelete: SetNull)
+
+  @@index([releaseId, status])
+}
+
+model ReleaseActivityLog {
+  id        String   @id @default(cuid())
+  action    String
+  summary   String
+  createdAt DateTime @default(now())
+
+  releaseId String
+  release   ProjectRelease @relation(fields: [releaseId], references: [id], onDelete: Cascade)
+  actorId   String?
+  actor     User?          @relation("ReleaseActivityActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([releaseId, createdAt(sort: Desc)])
 }

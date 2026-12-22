@@ -1396,4 +1396,173 @@ export class GithubService {
       projectName: hubProject?.name ?? null,
     };
   }
+
+  async collectReleaseChangesFromGitHub(params: {
+    userId: string;
+    fullName: string;
+    baseRef?: string | null;
+    headRef?: string | null;
+  }): Promise<{
+    tags: string[];
+    commits: Array<{ sha: string; message: string; author: string; htmlUrl: string }>;
+    pullRequests: Array<{
+      number: number;
+      title: string;
+      body: string;
+      author: string;
+      labels: string[];
+      htmlUrl: string;
+      mergedAt: string | null;
+      mergeCommitSha: string | null;
+    }>;
+  }> {
+    const [owner, repo] = params.fullName.split('/');
+    if (!owner || !repo) {
+      return { tags: [], commits: [], pullRequests: [] };
+    }
+
+    const [tagsRes, prsRes] = await Promise.all([
+      this.fetchWithTokenFallback(
+        params.userId,
+        `https://api.github.com/repos/${owner}/${repo}/tags?per_page=20`,
+      ),
+      this.fetchWithTokenFallback(
+        params.userId,
+        `https://api.github.com/repos/${owner}/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=40`,
+      ),
+    ]);
+
+    const tags = tagsRes.response.ok
+      ? ((await tagsRes.response.json()) as Array<{ name: string }>).map((t) => t.name)
+      : [];
+
+    const rawPrs = prsRes.response.ok
+      ? ((await prsRes.response.json()) as Array<{
+          number: number;
+          title: string;
+          body?: string | null;
+          merged_at?: string | null;
+          merge_commit_sha?: string | null;
+          html_url: string;
+          user?: { login?: string } | null;
+          labels?: Array<{ name?: string }>;
+        }>)
+      : [];
+
+    let commits: Array<{ sha: string; message: string; author: string; htmlUrl: string }> = [];
+    if (params.baseRef && params.headRef) {
+      const cmpRes = await this.fetchWithTokenFallback(
+        params.userId,
+        `https://api.github.com/repos/${owner}/${repo}/compare/${encodeURIComponent(params.baseRef)}...${encodeURIComponent(params.headRef)}`,
+      );
+      if (cmpRes.response.ok) {
+        const cmpJson = (await cmpRes.response.json()) as {
+          commits?: Array<{
+            sha: string;
+            html_url: string;
+            commit?: { message?: string; author?: { name?: string } };
+            author?: { login?: string } | null;
+          }>;
+        };
+        commits = (cmpJson.commits ?? []).map((c) => ({
+          sha: c.sha,
+          message: c.commit?.message ?? '',
+          author: c.author?.login ?? c.commit?.author?.name ?? 'Unknown',
+          htmlUrl: c.html_url,
+        }));
+      }
+    } else {
+      const refQuery = params.headRef ? `?sha=${encodeURIComponent(params.headRef)}&per_page=25` : '?per_page=25';
+      const commitsRes = await this.fetchWithTokenFallback(
+        params.userId,
+        `https://api.github.com/repos/${owner}/${repo}/commits${refQuery}`,
+      );
+      if (commitsRes.response.ok) {
+        const list = (await commitsRes.response.json()) as Array<{
+          sha: string;
+          html_url: string;
+          commit?: { message?: string; author?: { name?: string } };
+          author?: { login?: string } | null;
+        }>;
+        commits = list.map((c) => ({
+          sha: c.sha,
+          message: c.commit?.message ?? '',
+          author: c.author?.login ?? c.commit?.author?.name ?? 'Unknown',
+          htmlUrl: c.html_url,
+        }));
+      }
+    }
+
+    const commitShas = new Set(commits.map((c) => c.sha));
+    const mergedPrs = rawPrs
+      .filter((pr) => Boolean(pr.merged_at))
+      .filter((pr) =>
+        commitShas.size > 0 && params.baseRef && params.headRef
+          ? Boolean(pr.merge_commit_sha && commitShas.has(pr.merge_commit_sha))
+          : true,
+      )
+      .slice(0, 25)
+      .map((pr) => ({
+        number: pr.number,
+        title: pr.title,
+        body: pr.body ?? '',
+        author: pr.user?.login ?? 'Unknown',
+        labels: (pr.labels ?? []).map((l) => l.name ?? '').filter(Boolean),
+        htmlUrl: pr.html_url,
+        mergedAt: pr.merged_at ?? null,
+        mergeCommitSha: pr.merge_commit_sha ?? null,
+      }));
+
+    return { tags, commits, pullRequests: mergedPrs };
+  }
+
+  async publishReleaseToGitHub(params: {
+    userId: string;
+    fullName: string;
+    tagName: string;
+    name: string;
+    body: string;
+    targetCommitish?: string | null;
+    prerelease?: boolean;
+    draft?: boolean;
+    existingExternalReleaseId?: string | null;
+  }): Promise<{ ok: true; id: string; htmlUrl: string } | { ok: false; error: string }> {
+    const [owner, repo] = params.fullName.split('/');
+    if (!owner || !repo) {
+      return { ok: false, error: 'Invalid repository fullName' };
+    }
+
+    const isUpdate = Boolean(params.existingExternalReleaseId);
+    const url = isUpdate
+      ? `https://api.github.com/repos/${owner}/${repo}/releases/${params.existingExternalReleaseId}`
+      : `https://api.github.com/repos/${owner}/${repo}/releases`;
+
+    const payload = {
+      tag_name: params.tagName,
+      name: params.name,
+      body: params.body,
+      ...(params.targetCommitish ? { target_commitish: params.targetCommitish } : {}),
+      prerelease: Boolean(params.prerelease),
+      draft: Boolean(params.draft),
+    };
+
+    const { response, tokenUsed } = await this.fetchWithTokenFallback(params.userId, url, {
+      method: isUpdate ? 'PATCH' : 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+
+    if (!response.ok) {
+      const msg = await this.buildGitHubErrorMessage(
+        response,
+        'publishing GitHub release',
+        owner,
+        Boolean(tokenUsed),
+      );
+      return { ok: false, error: msg };
+    }
+
+    const json = (await response.json()) as { id: number; html_url: string };
+    return { ok: true, id: String(json.id), htmlUrl: json.html_url };
+  }
 }

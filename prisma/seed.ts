@@ -1382,6 +1382,193 @@ async function main() {
     });
   }
 
+  // ============================================================================
+  // 8c. Release Notes Starter Templates
+  // ============================================================================
+  const releaseTemplatesSeed = [
+    {
+      slug: "standard-product-release",
+      name: "Standard Product Release",
+      description: "Balanced release notes covering new features, improvements, and bug fixes.",
+      releaseType: "MINOR" as const,
+      defaultAudience: "INTERNAL" as const,
+      categories: ["NEW_FEATURES", "IMPROVEMENTS", "BUG_FIXES", "INFRASTRUCTURE"] as (
+        | "NEW_FEATURES"
+        | "IMPROVEMENTS"
+        | "BUG_FIXES"
+        | "INFRASTRUCTURE"
+      )[],
+      templateBody: [
+        "# {{ProjectName}} {{ReleaseVersion}}",
+        "",
+        "## Release Summary",
+        "{{ReleaseSummary}}",
+        "",
+        "## New Features",
+        "{{NewFeatures}}",
+        "",
+        "## Improvements",
+        "{{Improvements}}",
+        "",
+        "## Bug Fixes",
+        "{{BugFixes}}",
+        "",
+        "## Infrastructure",
+        "{{Infrastructure}}",
+      ].join("\n"),
+      requireApproval: true,
+      isSystem: true,
+    },
+    {
+      slug: "hotfix-release",
+      name: "Hotfix Release",
+      description: "Concise urgent production fix notes with root cause and verification steps.",
+      releaseType: "HOTFIX" as const,
+      defaultAudience: "TECHNICAL" as const,
+      categories: ["BUG_FIXES", "SECURITY", "KNOWN_ISSUES"] as (
+        | "BUG_FIXES"
+        | "SECURITY"
+        | "KNOWN_ISSUES"
+      )[],
+      templateBody: [
+        "# [HOTFIX] {{ProjectName}} {{ReleaseVersion}}",
+        "",
+        "## Summary",
+        "{{ReleaseSummary}}",
+        "",
+        "## Bug Fixes & Security",
+        "{{BugFixes}}",
+        "",
+        "## Verification & Known Issues",
+        "{{KnownIssues}}",
+      ].join("\n"),
+      requireApproval: true,
+      isSystem: true,
+    },
+    {
+      slug: "major-release",
+      name: "Major Release",
+      description: "Comprehensive release notes highlighting breaking changes, upgrades, and new capabilities.",
+      releaseType: "MAJOR" as const,
+      defaultAudience: "BUSINESS" as const,
+      categories: [
+        "NEW_FEATURES",
+        "BREAKING_CHANGES",
+        "IMPROVEMENTS",
+        "DEPRECATED",
+        "INFRASTRUCTURE",
+      ] as (
+        | "NEW_FEATURES"
+        | "BREAKING_CHANGES"
+        | "IMPROVEMENTS"
+        | "DEPRECATED"
+        | "INFRASTRUCTURE"
+      )[],
+      templateBody: [
+        "# {{ProjectName}} {{ReleaseVersion}} (Major Release)",
+        "",
+        "## Executive Summary",
+        "{{ReleaseSummary}}",
+        "",
+        "## Breaking Changes",
+        "{{BreakingChanges}}",
+        "",
+        "## New Features",
+        "{{NewFeatures}}",
+        "",
+        "## Improvements & Deprecated",
+        "{{Improvements}}",
+      ].join("\n"),
+      requireApproval: true,
+      isSystem: true,
+    },
+    {
+      slug: "technical-engineering-release",
+      name: "Technical Release",
+      description: "Detailed engineering release notes with API, schema, CI/CD, and performance details.",
+      releaseType: "PATCH" as const,
+      defaultAudience: "TECHNICAL" as const,
+      categories: [
+        "NEW_FEATURES",
+        "PERFORMANCE",
+        "INFRASTRUCTURE",
+        "BUG_FIXES",
+        "INTERNAL_CHANGES",
+      ] as (
+        | "NEW_FEATURES"
+        | "PERFORMANCE"
+        | "INFRASTRUCTURE"
+        | "BUG_FIXES"
+        | "INTERNAL_CHANGES"
+      )[],
+      templateBody: [
+        "# {{ProjectName}} {{ReleaseVersion}} — Technical Notes",
+        "",
+        "## Summary",
+        "{{ReleaseSummary}}",
+        "",
+        "## Changes",
+        "{{NewFeatures}}",
+        "",
+        "## Performance & Infrastructure",
+        "{{Infrastructure}}",
+        "",
+        "## Fixes & Internal Maintenance",
+        "{{BugFixes}}",
+      ].join("\n"),
+      requireApproval: false,
+      isSystem: true,
+    },
+    {
+      slug: "customer-announcement",
+      name: "Customer Announcement",
+      description: "Clean, public-safe release summary excluding internal infrastructure and refactoring.",
+      releaseType: "MINOR" as const,
+      defaultAudience: "USER_FACING" as const,
+      categories: ["NEW_FEATURES", "IMPROVEMENTS", "BUG_FIXES"] as (
+        | "NEW_FEATURES"
+        | "IMPROVEMENTS"
+        | "BUG_FIXES"
+      )[],
+      templateBody: [
+        "# What's New in {{ProjectName}} {{ReleaseVersion}}",
+        "",
+        "{{ReleaseSummary}}",
+        "",
+        "## New Features",
+        "{{NewFeatures}}",
+        "",
+        "## Improvements",
+        "{{Improvements}}",
+        "",
+        "## Fixes",
+        "{{BugFixes}}",
+      ].join("\n"),
+      requireApproval: true,
+      isSystem: true,
+    },
+  ];
+
+  for (const rt of releaseTemplatesSeed) {
+    await prisma.releaseTemplate.upsert({
+      where: { slug: rt.slug },
+      update: {
+        name: rt.name,
+        description: rt.description,
+        releaseType: rt.releaseType,
+        defaultAudience: rt.defaultAudience,
+        categories: rt.categories,
+        templateBody: rt.templateBody,
+        requireApproval: rt.requireApproval,
+        isSystem: rt.isSystem,
+      },
+      create: {
+        ...rt,
+        createdById: admin.id,
+      },
+    });
+  }
+
   console.log("Seed complete.");
 }
 

@@ -13,6 +13,7 @@ export class DashboardService {
       workItemCount,
       releases,
       docCount,
+      recentProjectReleases,
     ] = await Promise.all([
       this.prisma.project.findMany({
         take: 6,
@@ -42,6 +43,22 @@ export class DashboardService {
         },
       }),
       this.prisma.document.count(),
+      this.prisma.projectRelease.findMany({
+        take: 5,
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          name: true,
+          version: true,
+          environment: true,
+          status: true,
+          deploymentStatus: true,
+          qaSignOffStatus: true,
+          publishedAt: true,
+          createdAt: true,
+          project: { select: { code: true, name: true } },
+        },
+      }),
     ]);
 
     const activeRelease =
@@ -62,9 +79,11 @@ export class DashboardService {
         runsCount: workflowRuns.length,
         workItemCount,
         docCount,
+        projectReleasesCount: recentProjectReleases.length,
       },
       projects,
       workflowRuns,
+      recentProjectReleases,
       activeRelease,
       roadmapProgress,
       completedMilestones,

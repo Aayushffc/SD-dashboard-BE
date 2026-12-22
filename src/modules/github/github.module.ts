@@ -17,5 +17,6 @@ import { GithubService } from './github.service.js';
   ],
   controllers: [GithubController],
   providers: [GithubService],
+  exports: [GithubService],
 })
 export class GithubModule {}

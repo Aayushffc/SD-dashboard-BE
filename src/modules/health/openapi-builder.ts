@@ -31,6 +31,22 @@ import {
 } from '../platform-modules/dto/module.dto.js';
 import { projectSchema } from '../projects/dto/project.dto.js';
 import {
+  addManualChangeSchema,
+  approvalDecisionSchema,
+  collectChangesSchema,
+  createReleaseSchema,
+  createReleaseTemplateSchema,
+  generateNotesSchema,
+  publishReleaseSchema,
+  repoAutomationSchema,
+  rewriteNoteSchema,
+  simulatePushReleaseSchema,
+  updateChangeSchema,
+  updateNoteSchema,
+  updateReleaseSchema,
+  updateReleaseTemplateSchema,
+} from '../releases/dto/releases.dto.js';
+import {
   milestoneSchema,
   milestoneStatusPatchSchema,
   releaseSchema,
@@ -144,6 +160,20 @@ export function buildOpenApiDocument() {
     CreateAutomationRuleDto: zodToOpenApiSchema(createAutomationRuleSchema),
     UpdateAutomationRuleDto: zodToOpenApiSchema(updateAutomationRuleSchema),
     TriggerAutomationEventDto: zodToOpenApiSchema(triggerAutomationEventSchema),
+    CreateReleaseDto: zodToOpenApiSchema(createReleaseSchema),
+    UpdateReleaseDto: zodToOpenApiSchema(updateReleaseSchema),
+    CollectChangesDto: zodToOpenApiSchema(collectChangesSchema),
+    AddManualChangeDto: zodToOpenApiSchema(addManualChangeSchema),
+    UpdateChangeDto: zodToOpenApiSchema(updateChangeSchema),
+    GenerateNotesDto: zodToOpenApiSchema(generateNotesSchema),
+    UpdateNoteDto: zodToOpenApiSchema(updateNoteSchema),
+    RewriteNoteDto: zodToOpenApiSchema(rewriteNoteSchema),
+    ApprovalDecisionDto: zodToOpenApiSchema(approvalDecisionSchema),
+    PublishReleaseDto: zodToOpenApiSchema(publishReleaseSchema),
+    CreateReleaseTemplateDto: zodToOpenApiSchema(createReleaseTemplateSchema),
+    UpdateReleaseTemplateDto: zodToOpenApiSchema(updateReleaseTemplateSchema),
+    RepoAutomationDto: zodToOpenApiSchema(repoAutomationSchema),
+    SimulatePushReleaseDto: zodToOpenApiSchema(simulatePushReleaseSchema),
   };
 
   return {
@@ -1116,6 +1146,262 @@ export function buildOpenApiDocument() {
             context: { ProjectName: 'ENG-OPS', branch: 'main', prTitle: 'Add Scheduler' },
           }),
           responses: { '201': jsonResponse('Event evaluated', { matchedRules: 1, executions: [] }) },
+        },
+      },
+      '/api/releases': {
+        get: {
+          tags: ['Releases'],
+          summary: 'List product releases, templates, projects, and publishing destinations',
+          responses: { '200': jsonResponse('Releases workspace', { stats: {}, releases: [] }) },
+        },
+        post: {
+          tags: ['Releases'],
+          summary: 'Create a project release and optionally collect changes from GitHub & Azure Boards',
+          requestBody: jsonRequestBody('CreateReleaseDto', {
+            projectId: 'prj_1',
+            name: 'ENG-OPS v1.2.0',
+            version: '1.2.0',
+            releaseType: 'MINOR',
+            environment: 'PRODUCTION',
+            autoCollect: true,
+          }),
+          responses: { '201': jsonResponse('Release created', { id: 'rel_1' }), '400': error400 },
+        },
+      },
+      '/api/releases/changelog': {
+        get: {
+          tags: ['Releases'],
+          summary: 'Searchable release history across versions, features, fixes, and ticket IDs',
+          parameters: [
+            { name: 'q', in: 'query', required: false, schema: { type: 'string' } },
+            { name: 'projectId', in: 'query', required: false, schema: { type: 'string' } },
+            { name: 'environment', in: 'query', required: false, schema: { type: 'string' } },
+          ],
+          responses: { '200': jsonResponse('Changelog entries', []) },
+        },
+      },
+      '/api/releases/{id}': {
+        get: {
+          tags: ['Releases'],
+          summary: 'Get full release details (changes, versioned notes, approvals, publications)',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Release detail', { id: 'rel_1' }) },
+        },
+        patch: {
+          tags: ['Releases'],
+          summary: 'Update release metadata or deployment status',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('UpdateReleaseDto', { deploymentStatus: 'DEPLOYED' }),
+          responses: { '200': jsonResponse('Updated', { id: 'rel_1' }) },
+        },
+        delete: {
+          tags: ['Releases'],
+          summary: 'Delete a release record',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Deleted', { deleted: true }) },
+        },
+      },
+      '/api/releases/{id}/collect-changes': {
+        post: {
+          tags: ['Releases'],
+          summary: 'Collect merged PRs, commits, and Azure Boards work items for the release',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('CollectChangesDto', {
+            includeGitHub: true,
+            includeAzure: true,
+            forceRefresh: false,
+          }),
+          responses: { '201': jsonResponse('Changes collected', { id: 'rel_1', changes: [] }) },
+        },
+      },
+      '/api/releases/{id}/changes': {
+        post: {
+          tags: ['Releases'],
+          summary: 'Add a manual change entry to a release',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('AddManualChangeDto', {
+            title: 'Upgraded Neon PostgreSQL pooler configuration',
+            category: 'INFRASTRUCTURE',
+            visibility: 'INTERNAL_ONLY',
+          }),
+          responses: { '201': jsonResponse('Change added', { id: 'chg_1' }) },
+        },
+      },
+      '/api/releases/{id}/changes/{changeId}': {
+        patch: {
+          tags: ['Releases'],
+          summary: 'Update category, visibility, or exclusion status on a collected change',
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+            { name: 'changeId', in: 'path', required: true, schema: { type: 'string' } },
+          ],
+          requestBody: jsonRequestBody('UpdateChangeDto', {
+            category: 'NEW_FEATURES',
+            visibility: 'PUBLIC',
+            isExcluded: false,
+          }),
+          responses: { '200': jsonResponse('Change updated', { id: 'chg_1' }) },
+        },
+        delete: {
+          tags: ['Releases'],
+          summary: 'Remove a change entry',
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+            { name: 'changeId', in: 'path', required: true, schema: { type: 'string' } },
+          ],
+          responses: { '200': jsonResponse('Deleted', { deleted: true }) },
+        },
+      },
+      '/api/releases/{id}/generate-notes': {
+        post: {
+          tags: ['Releases'],
+          summary: 'Generate AI release notes for a target audience',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('GenerateNotesDto', {
+            audience: 'INTERNAL',
+          }),
+          responses: { '201': jsonResponse('Notes generated', { id: 'rel_1', notes: [] }) },
+        },
+      },
+      '/api/releases/{id}/notes/{noteId}': {
+        patch: {
+          tags: ['Releases'],
+          summary: 'Save edits to release notes (creates immutable version, invalidates prior approval)',
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+            { name: 'noteId', in: 'path', required: true, schema: { type: 'string' } },
+          ],
+          requestBody: jsonRequestBody('UpdateNoteDto', {
+            markdownContent: '# Release v1.2.0\n\n## New Features\n- Added Release Notes module.',
+          }),
+          responses: { '200': jsonResponse('Note saved', { id: 'rel_1' }) },
+        },
+      },
+      '/api/releases/{id}/notes/{noteId}/rewrite': {
+        post: {
+          tags: ['Releases'],
+          summary: 'Rewrite release notes with AI (technical, user-friendly, shorten, expand, executive)',
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+            { name: 'noteId', in: 'path', required: true, schema: { type: 'string' } },
+          ],
+          requestBody: jsonRequestBody('RewriteNoteDto', { mode: 'make_user_friendly' }),
+          responses: { '201': jsonResponse('Rewritten', { id: 'rel_1' }) },
+        },
+      },
+      '/api/releases/{id}/submit-review': {
+        post: {
+          tags: ['Releases'],
+          summary: 'Submit release notes for team & manager review',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '201': jsonResponse('Submitted', { status: 'UNDER_REVIEW' }) },
+        },
+      },
+      '/api/releases/{id}/approve': {
+        post: {
+          tags: ['Releases'],
+          summary: 'Approve, reject, or request changes on release notes',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('ApprovalDecisionDto', {
+            decision: 'APPROVED',
+            comment: 'Verified with QA & staging deployment.',
+          }),
+          responses: { '201': jsonResponse('Decision recorded', { status: 'APPROVED' }) },
+        },
+      },
+      '/api/releases/{id}/publish': {
+        post: {
+          tags: ['Releases'],
+          summary: 'Publish release notes to Changelog, GitHub Releases, Email, and Teams',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('PublishReleaseDto', {
+            audience: 'INTERNAL',
+            publishToChangelog: true,
+            publishToGitHub: true,
+            destinationIds: [],
+          }),
+          responses: { '201': jsonResponse('Published', { status: 'PUBLISHED' }) },
+        },
+      },
+      '/api/releases/{id}/publications/{publicationId}/retry': {
+        post: {
+          tags: ['Releases'],
+          summary: 'Retry a single failed destination publication',
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+            { name: 'publicationId', in: 'path', required: true, schema: { type: 'string' } },
+          ],
+          responses: { '201': jsonResponse('Retried', { id: 'rel_1' }) },
+        },
+      },
+      '/api/releases/{id}/compare/{targetId}': {
+        get: {
+          tags: ['Releases'],
+          summary: 'Compare collected changes between two releases',
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+            { name: 'targetId', in: 'path', required: true, schema: { type: 'string' } },
+          ],
+          responses: { '200': jsonResponse('Comparison diff', { summary: {}, added: [], removed: [] }) },
+        },
+      },
+      '/api/releases/templates': {
+        post: {
+          tags: ['Releases'],
+          summary: 'Create a reusable release note template',
+          requestBody: jsonRequestBody('CreateReleaseTemplateDto', {
+            name: 'Customer Release Format',
+            defaultAudience: 'USER_FACING',
+            templateBody: '# {{ProjectName}} {{ReleaseVersion}}\n{{NewFeatures}}',
+          }),
+          responses: { '201': jsonResponse('Template created', { id: 'rtpl_1' }) },
+        },
+      },
+      '/api/releases/templates/{templateId}': {
+        patch: {
+          tags: ['Releases'],
+          summary: 'Update a release template',
+          parameters: [{ name: 'templateId', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('UpdateReleaseTemplateDto', { requireApproval: true }),
+          responses: { '200': jsonResponse('Updated', { id: 'rtpl_1' }) },
+        },
+        delete: {
+          tags: ['Releases'],
+          summary: 'Delete a release template',
+          parameters: [{ name: 'templateId', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Deleted', { deleted: true }) },
+        },
+      },
+      '/api/releases/repositories/{repoId}/automation': {
+        patch: {
+          tags: ['Releases'],
+          summary: 'Enable or disable auto-generating & sending release notes on GitHub push/merge',
+          parameters: [{ name: 'repoId', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('RepoAutomationDto', {
+            autoReleaseOnPush: true,
+            autoReleaseBranches: ['main', 'staging', 'dev'],
+          }),
+          responses: { '200': jsonResponse('Updated', { id: 'repo_1', autoReleaseOnPush: true }) },
+        },
+      },
+      '/api/releases/auto-push/simulate': {
+        post: {
+          tags: ['Releases'],
+          summary: 'Simulate a GitHub push to auto-generate AI release notes and dispatch to Teams/Email',
+          requestBody: jsonRequestBody('SimulatePushReleaseDto', {
+            repositoryId: 'repo_1',
+            branch: 'main',
+            commitMessage: 'feat: added automated release note dispatch',
+          }),
+          responses: { '201': jsonResponse('Auto-release created & dispatched', { id: 'rel_1' }) },
+        },
+      },
+      '/api/releases/webhooks/github': {
+        post: {
+          tags: ['Releases'],
+          security: [],
+          summary: 'Public GitHub Webhook receiver (push / pull_request) for automatic release notes & channel delivery',
+          responses: { '201': jsonResponse('Processed webhook', { id: 'rel_1' }) },
         },
       },
     },
