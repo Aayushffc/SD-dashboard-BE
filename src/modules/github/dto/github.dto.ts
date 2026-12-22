@@ -7,7 +7,7 @@ export const connectRepoSchema = z.object({
     .trim()
     .min(1, 'Select a Project to connect this repository to.'),
   token: z.string().trim().optional().nullable(),
-  importReadmeToDocs: z.boolean().optional().default(true),
+  importReadmeToDocs: z.boolean().optional().default(false),
 });
 
 export const syncRepoSchema = z.object({

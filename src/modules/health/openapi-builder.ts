@@ -419,10 +419,21 @@ export function buildOpenApiDocument() {
       '/api/github/oauth/url': {
         get: {
           tags: ['GitHub'],
-          summary: 'Generate GitHub OAuth authorization URL',
+          summary: 'Generate GitHub OAuth authorization URL (supports multiple accounts & returnTo)',
+          parameters: [
+            { name: 'returnTo', in: 'query', required: false, schema: { type: 'string' } },
+          ],
           responses: {
             '200': jsonResponse('OAuth URL', { url: 'https://github.com/login/oauth/authorize?...' }),
           },
+        },
+      },
+      '/api/github/accounts/{id}': {
+        delete: {
+          tags: ['GitHub'],
+          summary: 'Remove a specific connected GitHub OAuth or PAT account',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Removed', { removed: true }) },
         },
       },
       '/api/github/pat': {

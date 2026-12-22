@@ -38,8 +38,11 @@ export class GithubController {
   }
 
   @Get('oauth/url')
-  getOAuthUrl(@CurrentUser() user: RequestUser) {
-    return this.githubService.createOAuthAuthorizeUrl(user.id);
+  getOAuthUrl(
+    @CurrentUser() user: RequestUser,
+    @Query('returnTo') returnTo?: string,
+  ) {
+    return this.githubService.createOAuthAuthorizeUrl(user.id, returnTo);
   }
 
   @Public()
@@ -62,6 +65,15 @@ export class GithubController {
   @Delete('oauth')
   disconnectOAuth(@CurrentUser() user: RequestUser) {
     return this.githubService.disconnectOAuth(user.id);
+  }
+
+  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @Delete('accounts/:id')
+  removeConnectedAccount(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+  ) {
+    return this.githubService.removeConnectedAccount(user.id, id);
   }
 
   @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')

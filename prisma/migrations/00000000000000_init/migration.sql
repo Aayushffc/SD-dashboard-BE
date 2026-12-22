@@ -47,7 +47,61 @@ CREATE TYPE "IdeaStatus" AS ENUM ('SUBMITTED', 'UNDER_DISCUSSION', 'APPROVED', '
 CREATE TYPE "DecisionStatus" AS ENUM ('PROPOSED', 'UNDER_DISCUSSION', 'APPROVED', 'REJECTED', 'SUPERSEDED');
 
 -- CreateEnum
-CREATE TYPE "ActivityAction" AS ENUM ('MODULE_CREATED', 'MODULE_UPDATED', 'SUBMODULE_CREATED', 'SUBMODULE_UPDATED', 'SUBMODULE_DELETED', 'REQUIREMENT_CREATED', 'REQUIREMENT_UPDATED', 'TASK_CREATED', 'TASK_UPDATED', 'TASK_COMPLETED', 'TASK_DELETED', 'ROADMAP_UPDATED', 'MILESTONE_COMPLETED', 'DOCUMENTATION_CREATED', 'DOCUMENTATION_UPDATED', 'DECISION_RECORDED', 'TEAM_MEMBER_UPDATED', 'IDEA_CREATED', 'WORKFLOW_CREATED');
+CREATE TYPE "ActivityAction" AS ENUM ('MODULE_CREATED', 'MODULE_UPDATED', 'SUBMODULE_CREATED', 'SUBMODULE_UPDATED', 'SUBMODULE_DELETED', 'REQUIREMENT_CREATED', 'REQUIREMENT_UPDATED', 'TASK_CREATED', 'TASK_UPDATED', 'TASK_COMPLETED', 'TASK_DELETED', 'ROADMAP_UPDATED', 'MILESTONE_COMPLETED', 'DOCUMENTATION_CREATED', 'DOCUMENTATION_UPDATED', 'DECISION_RECORDED', 'TEAM_MEMBER_UPDATED', 'IDEA_CREATED', 'WORKFLOW_CREATED', 'DELIVERY_SCHEDULED', 'DELIVERY_SENT', 'DELIVERY_FAILED', 'RELEASE_CREATED', 'RELEASE_PUBLISHED');
+
+-- CreateEnum
+CREATE TYPE "DeliveryContentType" AS ENUM ('MOM', 'DAILY_UPDATE', 'WEEKLY_REPORT', 'RELEASE_NOTES', 'QA_REPORT', 'SECURITY_REPORT', 'ANNOUNCEMENT', 'REMINDER', 'DEPLOYMENT_NOTIFICATION', 'INCIDENT_NOTIFICATION', 'CUSTOM');
+
+-- CreateEnum
+CREATE TYPE "DeliveryChannelType" AS ENUM ('EMAIL', 'MICROSOFT_TEAMS', 'DASHBOARD');
+
+-- CreateEnum
+CREATE TYPE "ScheduleFrequency" AS ENUM ('ONCE', 'DAILY', 'WEEKDAYS', 'WEEKLY', 'MONTHLY', 'CUSTOM');
+
+-- CreateEnum
+CREATE TYPE "ScheduleStatus" AS ENUM ('DRAFT', 'ACTIVE', 'PAUSED', 'COMPLETED', 'CANCELLED');
+
+-- CreateEnum
+CREATE TYPE "DeliveryStatus" AS ENUM ('QUEUED', 'PROCESSING', 'SENT', 'FAILED', 'PARTIALLY_FAILED', 'RETRY_SCHEDULED', 'CANCELLED', 'AWAITING_APPROVAL');
+
+-- CreateEnum
+CREATE TYPE "AutomationEventType" AS ENUM ('PR_MERGED', 'RELEASE_CREATED', 'DEPLOYMENT_SUCCEEDED', 'DEPLOYMENT_FAILED', 'TICKET_READY_FOR_QA', 'QA_COMPLETED', 'SECURITY_SCAN_COMPLETED', 'REQUIREMENT_APPROVED', 'TASK_OVERDUE', 'INCIDENT_CREATED');
+
+-- CreateEnum
+CREATE TYPE "ProjectReleaseType" AS ENUM ('MAJOR', 'MINOR', 'PATCH', 'HOTFIX', 'BETA', 'INTERNAL');
+
+-- CreateEnum
+CREATE TYPE "ProjectReleaseEnvironment" AS ENUM ('DEVELOPMENT', 'STAGING', 'PRODUCTION', 'INTERNAL');
+
+-- CreateEnum
+CREATE TYPE "ProjectReleaseStatus" AS ENUM ('DRAFT', 'COLLECTING_CHANGES', 'NOTES_GENERATED', 'UNDER_REVIEW', 'APPROVED', 'READY_TO_PUBLISH', 'PUBLISHED', 'PARTIALLY_PUBLISHED', 'ARCHIVED');
+
+-- CreateEnum
+CREATE TYPE "DeploymentState" AS ENUM ('NOT_DEPLOYED', 'DEPLOYING', 'DEPLOYED', 'FAILED');
+
+-- CreateEnum
+CREATE TYPE "QaSignOffStatus" AS ENUM ('NOT_REQUESTED', 'PENDING', 'PASSED', 'FAILED');
+
+-- CreateEnum
+CREATE TYPE "ReleaseChangeCategory" AS ENUM ('NEW_FEATURES', 'IMPROVEMENTS', 'BUG_FIXES', 'PERFORMANCE', 'SECURITY', 'INFRASTRUCTURE', 'BREAKING_CHANGES', 'DEPRECATED', 'KNOWN_ISSUES', 'INTERNAL_CHANGES');
+
+-- CreateEnum
+CREATE TYPE "ReleaseChangeSourceType" AS ENUM ('GITHUB_PR', 'GITHUB_COMMIT', 'AZURE_WORK_ITEM', 'MANUAL', 'CICD');
+
+-- CreateEnum
+CREATE TYPE "ReleaseNoteAudience" AS ENUM ('TECHNICAL', 'BUSINESS', 'USER_FACING', 'INTERNAL', 'EXECUTIVE');
+
+-- CreateEnum
+CREATE TYPE "ReleaseNoteVisibility" AS ENUM ('INTERNAL_ONLY', 'PUBLIC');
+
+-- CreateEnum
+CREATE TYPE "ReleasePublicationStatus" AS ENUM ('QUEUED', 'PUBLISHING', 'PUBLISHED', 'FAILED', 'PARTIALLY_PUBLISHED', 'AWAITING_APPROVAL', 'CANCELLED');
+
+-- CreateEnum
+CREATE TYPE "ReleasePublishTarget" AS ENUM ('INTERNAL_CHANGELOG', 'GITHUB_RELEASE', 'EMAIL', 'MICROSOFT_TEAMS', 'DASHBOARD');
+
+-- CreateEnum
+CREATE TYPE "ReleaseApprovalDecision" AS ENUM ('PENDING', 'APPROVED', 'REJECTED', 'CHANGES_REQUESTED');
 
 -- CreateTable
 CREATE TABLE "User" (
@@ -386,9 +440,14 @@ CREATE TABLE "RepositoryConnection" (
     "readmeContent" TEXT,
     "readmeSyncedAt" TIMESTAMP(3),
     "lastSyncedAt" TIMESTAMP(3),
+    "autoReleaseOnPush" BOOLEAN NOT NULL DEFAULT false,
+    "autoReleaseBranches" TEXT[] DEFAULT ARRAY[]::TEXT[],
+    "autoPublishToGitHub" BOOLEAN NOT NULL DEFAULT true,
+    "autoReleaseNotify" BOOLEAN NOT NULL DEFAULT true,
+    "githubWebhookId" TEXT,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMP(3) NOT NULL,
-    "projectId" TEXT,
+    "projectId" TEXT NOT NULL,
 
     CONSTRAINT "RepositoryConnection_pkey" PRIMARY KEY ("id")
 );
@@ -459,6 +518,338 @@ CREATE TABLE "AzureWorkItem" (
     "projectId" TEXT NOT NULL,
 
     CONSTRAINT "AzureWorkItem_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ContentTemplate" (
+    "id" TEXT NOT NULL,
+    "name" TEXT NOT NULL,
+    "slug" TEXT NOT NULL,
+    "description" TEXT,
+    "contentType" "DeliveryContentType" NOT NULL DEFAULT 'CUSTOM',
+    "subjectTemplate" TEXT NOT NULL,
+    "bodyTemplate" TEXT NOT NULL,
+    "variables" TEXT[],
+    "isSystem" BOOLEAN NOT NULL DEFAULT false,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+    "projectId" TEXT,
+    "createdById" TEXT,
+
+    CONSTRAINT "ContentTemplate_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "DeliveryDestination" (
+    "id" TEXT NOT NULL,
+    "name" TEXT NOT NULL,
+    "description" TEXT,
+    "channelType" "DeliveryChannelType" NOT NULL,
+    "isDefault" BOOLEAN NOT NULL DEFAULT false,
+    "isActive" BOOLEAN NOT NULL DEFAULT true,
+    "emailRecipients" TEXT[],
+    "ccRecipients" TEXT[],
+    "bccRecipients" TEXT[],
+    "teamsWebhookUrl" TEXT,
+    "teamsTeamId" TEXT,
+    "teamsTeamName" TEXT,
+    "teamsChannelId" TEXT,
+    "teamsChannelName" TEXT,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+    "projectId" TEXT,
+    "createdById" TEXT,
+
+    CONSTRAINT "DeliveryDestination_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "DeliverySchedule" (
+    "id" TEXT NOT NULL,
+    "title" TEXT NOT NULL,
+    "contentType" "DeliveryContentType" NOT NULL DEFAULT 'CUSTOM',
+    "subject" TEXT NOT NULL,
+    "body" TEXT NOT NULL,
+    "templateVariables" JSONB,
+    "frequency" "ScheduleFrequency" NOT NULL DEFAULT 'ONCE',
+    "status" "ScheduleStatus" NOT NULL DEFAULT 'ACTIVE',
+    "timezone" TEXT NOT NULL DEFAULT 'Asia/Kolkata',
+    "runAt" TIMESTAMP(3) NOT NULL,
+    "nextRunAt" TIMESTAMP(3),
+    "lastRunAt" TIMESTAMP(3),
+    "timeOfDay" TEXT,
+    "weekdays" INTEGER[],
+    "dayOfMonth" INTEGER,
+    "intervalDays" INTEGER,
+    "rrule" TEXT,
+    "endDate" TIMESTAMP(3),
+    "maxOccurrences" INTEGER,
+    "occurrenceCount" INTEGER NOT NULL DEFAULT 0,
+    "skipNextRun" BOOLEAN NOT NULL DEFAULT false,
+    "requireApproval" BOOLEAN NOT NULL DEFAULT false,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+    "templateId" TEXT,
+    "projectId" TEXT,
+    "createdById" TEXT,
+
+    CONSTRAINT "DeliverySchedule_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "DeliveryScheduleDestination" (
+    "id" TEXT NOT NULL,
+    "scheduleId" TEXT NOT NULL,
+    "destinationId" TEXT NOT NULL,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "DeliveryScheduleDestination_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "DeliveryExecution" (
+    "id" TEXT NOT NULL,
+    "title" TEXT NOT NULL,
+    "contentType" "DeliveryContentType" NOT NULL,
+    "subject" TEXT NOT NULL,
+    "renderedBody" TEXT NOT NULL,
+    "status" "DeliveryStatus" NOT NULL DEFAULT 'QUEUED',
+    "triggerMode" TEXT NOT NULL DEFAULT 'SCHEDULED',
+    "scheduledFor" TIMESTAMP(3),
+    "startedAt" TIMESTAMP(3),
+    "completedAt" TIMESTAMP(3),
+    "approvedAt" TIMESTAMP(3),
+    "totalDestinations" INTEGER NOT NULL DEFAULT 0,
+    "sentCount" INTEGER NOT NULL DEFAULT 0,
+    "failedCount" INTEGER NOT NULL DEFAULT 0,
+    "errorSummary" TEXT,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+    "scheduleId" TEXT,
+    "automationRuleId" TEXT,
+    "projectId" TEXT,
+    "triggeredById" TEXT,
+    "approvedById" TEXT,
+
+    CONSTRAINT "DeliveryExecution_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "DeliveryAttempt" (
+    "id" TEXT NOT NULL,
+    "destinationName" TEXT NOT NULL,
+    "channelType" "DeliveryChannelType" NOT NULL,
+    "status" "DeliveryStatus" NOT NULL DEFAULT 'QUEUED',
+    "attemptNumber" INTEGER NOT NULL DEFAULT 1,
+    "providerResponse" TEXT,
+    "errorMessage" TEXT,
+    "nextRetryAt" TIMESTAMP(3),
+    "deliveredAt" TIMESTAMP(3),
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+    "executionId" TEXT NOT NULL,
+    "destinationId" TEXT,
+
+    CONSTRAINT "DeliveryAttempt_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "AutomationRule" (
+    "id" TEXT NOT NULL,
+    "name" TEXT NOT NULL,
+    "description" TEXT,
+    "eventType" "AutomationEventType" NOT NULL,
+    "isActive" BOOLEAN NOT NULL DEFAULT true,
+    "conditions" JSONB,
+    "contentType" "DeliveryContentType" NOT NULL DEFAULT 'CUSTOM',
+    "subjectTemplate" TEXT NOT NULL,
+    "bodyTemplate" TEXT NOT NULL,
+    "requireApproval" BOOLEAN NOT NULL DEFAULT false,
+    "lastTriggeredAt" TIMESTAMP(3),
+    "triggerCount" INTEGER NOT NULL DEFAULT 0,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+    "templateId" TEXT,
+    "projectId" TEXT,
+    "createdById" TEXT,
+
+    CONSTRAINT "AutomationRule_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "AutomationRuleDestination" (
+    "id" TEXT NOT NULL,
+    "ruleId" TEXT NOT NULL,
+    "destinationId" TEXT NOT NULL,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "AutomationRuleDestination_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ReleaseTemplate" (
+    "id" TEXT NOT NULL,
+    "name" TEXT NOT NULL,
+    "slug" TEXT NOT NULL,
+    "description" TEXT,
+    "releaseType" "ProjectReleaseType",
+    "defaultAudience" "ReleaseNoteAudience" NOT NULL DEFAULT 'INTERNAL',
+    "categories" "ReleaseChangeCategory"[],
+    "templateBody" TEXT NOT NULL,
+    "requireApproval" BOOLEAN NOT NULL DEFAULT true,
+    "isSystem" BOOLEAN NOT NULL DEFAULT false,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+    "projectId" TEXT,
+    "createdById" TEXT,
+
+    CONSTRAINT "ReleaseTemplate_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ProjectRelease" (
+    "id" TEXT NOT NULL,
+    "name" TEXT NOT NULL,
+    "version" TEXT NOT NULL,
+    "releaseType" "ProjectReleaseType" NOT NULL DEFAULT 'MINOR',
+    "environment" "ProjectReleaseEnvironment" NOT NULL DEFAULT 'PRODUCTION',
+    "status" "ProjectReleaseStatus" NOT NULL DEFAULT 'DRAFT',
+    "deploymentStatus" "DeploymentState" NOT NULL DEFAULT 'NOT_DEPLOYED',
+    "qaSignOffStatus" "QaSignOffStatus" NOT NULL DEFAULT 'NOT_REQUESTED',
+    "qaSummary" TEXT,
+    "linkedRequirements" TEXT[],
+    "sourceBranch" TEXT,
+    "previousVersion" TEXT,
+    "targetTag" TEXT,
+    "commitRange" TEXT,
+    "buildNumber" TEXT,
+    "deploymentUrl" TEXT,
+    "plannedDate" TIMESTAMP(3),
+    "deployedAt" TIMESTAMP(3),
+    "publishedAt" TIMESTAMP(3),
+    "changesSnapshotAt" TIMESTAMP(3),
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+    "projectId" TEXT NOT NULL,
+    "repositoryId" TEXT,
+    "previousReleaseId" TEXT,
+    "ownerId" TEXT,
+
+    CONSTRAINT "ProjectRelease_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ProjectReleaseChange" (
+    "id" TEXT NOT NULL,
+    "sourceType" "ReleaseChangeSourceType" NOT NULL,
+    "category" "ReleaseChangeCategory" NOT NULL DEFAULT 'IMPROVEMENTS',
+    "aiSuggestedCategory" "ReleaseChangeCategory",
+    "visibility" "ReleaseNoteVisibility" NOT NULL DEFAULT 'INTERNAL_ONLY',
+    "title" TEXT NOT NULL,
+    "description" TEXT,
+    "aiSummary" TEXT,
+    "author" TEXT,
+    "externalRef" TEXT,
+    "externalUrl" TEXT,
+    "commitSha" TEXT,
+    "prNumber" INTEGER,
+    "workItemId" INTEGER,
+    "isManual" BOOLEAN NOT NULL DEFAULT false,
+    "isExcluded" BOOLEAN NOT NULL DEFAULT false,
+    "rawMetadata" JSONB,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+    "releaseId" TEXT NOT NULL,
+
+    CONSTRAINT "ProjectReleaseChange_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ProjectReleaseNote" (
+    "id" TEXT NOT NULL,
+    "audience" "ReleaseNoteAudience" NOT NULL DEFAULT 'INTERNAL',
+    "visibility" "ReleaseNoteVisibility" NOT NULL DEFAULT 'INTERNAL_ONLY',
+    "title" TEXT NOT NULL,
+    "summary" TEXT NOT NULL,
+    "markdownContent" TEXT NOT NULL,
+    "versionNumber" INTEGER NOT NULL DEFAULT 1,
+    "isApproved" BOOLEAN NOT NULL DEFAULT false,
+    "approvedVersion" INTEGER,
+    "lastGeneratedAt" TIMESTAMP(3),
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+    "releaseId" TEXT NOT NULL,
+    "templateId" TEXT,
+    "editedById" TEXT,
+
+    CONSTRAINT "ProjectReleaseNote_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ProjectReleaseNoteVersion" (
+    "id" TEXT NOT NULL,
+    "versionNumber" INTEGER NOT NULL,
+    "title" TEXT NOT NULL,
+    "summary" TEXT NOT NULL,
+    "markdownContent" TEXT NOT NULL,
+    "changeSummary" TEXT,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "noteId" TEXT NOT NULL,
+    "createdById" TEXT,
+
+    CONSTRAINT "ProjectReleaseNoteVersion_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ProjectReleaseApproval" (
+    "id" TEXT NOT NULL,
+    "noteVersion" INTEGER NOT NULL,
+    "decision" "ReleaseApprovalDecision" NOT NULL DEFAULT 'PENDING',
+    "comment" TEXT,
+    "decidedAt" TIMESTAMP(3),
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "releaseId" TEXT NOT NULL,
+    "noteId" TEXT,
+    "reviewerId" TEXT,
+
+    CONSTRAINT "ProjectReleaseApproval_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ProjectReleasePublication" (
+    "id" TEXT NOT NULL,
+    "noteVersion" INTEGER NOT NULL,
+    "targetType" "ReleasePublishTarget" NOT NULL,
+    "targetName" TEXT NOT NULL,
+    "schedulerExecutionId" TEXT,
+    "status" "ReleasePublicationStatus" NOT NULL DEFAULT 'QUEUED',
+    "idempotencyKey" TEXT NOT NULL,
+    "externalUrl" TEXT,
+    "externalReleaseId" TEXT,
+    "providerResponse" TEXT,
+    "errorMessage" TEXT,
+    "attemptCount" INTEGER NOT NULL DEFAULT 0,
+    "publishedAt" TIMESTAMP(3),
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+    "releaseId" TEXT NOT NULL,
+    "noteId" TEXT,
+    "destinationId" TEXT,
+    "publishedById" TEXT,
+
+    CONSTRAINT "ProjectReleasePublication_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ReleaseActivityLog" (
+    "id" TEXT NOT NULL,
+    "action" TEXT NOT NULL,
+    "summary" TEXT NOT NULL,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "releaseId" TEXT NOT NULL,
+    "actorId" TEXT,
+
+    CONSTRAINT "ReleaseActivityLog_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateIndex
@@ -550,6 +941,93 @@ CREATE INDEX "AzureWorkItem_projectId_state_idx" ON "AzureWorkItem"("projectId",
 
 -- CreateIndex
 CREATE UNIQUE INDEX "AzureWorkItem_projectId_externalId_key" ON "AzureWorkItem"("projectId", "externalId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "ContentTemplate_slug_key" ON "ContentTemplate"("slug");
+
+-- CreateIndex
+CREATE INDEX "ContentTemplate_contentType_idx" ON "ContentTemplate"("contentType");
+
+-- CreateIndex
+CREATE INDEX "ContentTemplate_projectId_idx" ON "ContentTemplate"("projectId");
+
+-- CreateIndex
+CREATE INDEX "DeliveryDestination_channelType_isActive_idx" ON "DeliveryDestination"("channelType", "isActive");
+
+-- CreateIndex
+CREATE INDEX "DeliveryDestination_projectId_idx" ON "DeliveryDestination"("projectId");
+
+-- CreateIndex
+CREATE INDEX "DeliverySchedule_status_nextRunAt_idx" ON "DeliverySchedule"("status", "nextRunAt");
+
+-- CreateIndex
+CREATE INDEX "DeliverySchedule_projectId_idx" ON "DeliverySchedule"("projectId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "DeliveryScheduleDestination_scheduleId_destinationId_key" ON "DeliveryScheduleDestination"("scheduleId", "destinationId");
+
+-- CreateIndex
+CREATE INDEX "DeliveryExecution_status_createdAt_idx" ON "DeliveryExecution"("status", "createdAt" DESC);
+
+-- CreateIndex
+CREATE INDEX "DeliveryExecution_scheduleId_idx" ON "DeliveryExecution"("scheduleId");
+
+-- CreateIndex
+CREATE INDEX "DeliveryExecution_projectId_idx" ON "DeliveryExecution"("projectId");
+
+-- CreateIndex
+CREATE INDEX "DeliveryAttempt_executionId_idx" ON "DeliveryAttempt"("executionId");
+
+-- CreateIndex
+CREATE INDEX "DeliveryAttempt_status_nextRetryAt_idx" ON "DeliveryAttempt"("status", "nextRetryAt");
+
+-- CreateIndex
+CREATE INDEX "AutomationRule_eventType_isActive_idx" ON "AutomationRule"("eventType", "isActive");
+
+-- CreateIndex
+CREATE INDEX "AutomationRule_projectId_idx" ON "AutomationRule"("projectId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "AutomationRuleDestination_ruleId_destinationId_key" ON "AutomationRuleDestination"("ruleId", "destinationId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "ReleaseTemplate_slug_key" ON "ReleaseTemplate"("slug");
+
+-- CreateIndex
+CREATE INDEX "ReleaseTemplate_projectId_idx" ON "ReleaseTemplate"("projectId");
+
+-- CreateIndex
+CREATE INDEX "ProjectRelease_projectId_status_idx" ON "ProjectRelease"("projectId", "status");
+
+-- CreateIndex
+CREATE INDEX "ProjectRelease_createdAt_idx" ON "ProjectRelease"("createdAt" DESC);
+
+-- CreateIndex
+CREATE UNIQUE INDEX "ProjectRelease_projectId_version_environment_key" ON "ProjectRelease"("projectId", "version", "environment");
+
+-- CreateIndex
+CREATE INDEX "ProjectReleaseChange_releaseId_category_idx" ON "ProjectReleaseChange"("releaseId", "category");
+
+-- CreateIndex
+CREATE INDEX "ProjectReleaseChange_releaseId_isExcluded_idx" ON "ProjectReleaseChange"("releaseId", "isExcluded");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "ProjectReleaseNote_releaseId_audience_key" ON "ProjectReleaseNote"("releaseId", "audience");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "ProjectReleaseNoteVersion_noteId_versionNumber_key" ON "ProjectReleaseNoteVersion"("noteId", "versionNumber");
+
+-- CreateIndex
+CREATE INDEX "ProjectReleaseApproval_releaseId_decision_idx" ON "ProjectReleaseApproval"("releaseId", "decision");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "ProjectReleasePublication_idempotencyKey_key" ON "ProjectReleasePublication"("idempotencyKey");
+
+-- CreateIndex
+CREATE INDEX "ProjectReleasePublication_releaseId_status_idx" ON "ProjectReleasePublication"("releaseId", "status");
+
+-- CreateIndex
+CREATE INDEX "ReleaseActivityLog_releaseId_createdAt_idx" ON "ReleaseActivityLog"("releaseId", "createdAt" DESC);
 
 -- AddForeignKey
 ALTER TABLE "Account" ADD CONSTRAINT "Account_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -654,7 +1132,7 @@ ALTER TABLE "ActivityLog" ADD CONSTRAINT "ActivityLog_actorId_fkey" FOREIGN KEY 
 ALTER TABLE "Project" ADD CONSTRAINT "Project_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "RepositoryConnection" ADD CONSTRAINT "RepositoryConnection_projectId_fkey" FOREIGN KEY ("projectId") REFERENCES "Project"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "RepositoryConnection" ADD CONSTRAINT "RepositoryConnection_projectId_fkey" FOREIGN KEY ("projectId") REFERENCES "Project"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "GitHubWorkflowRun" ADD CONSTRAINT "GitHubWorkflowRun_repositoryId_fkey" FOREIGN KEY ("repositoryId") REFERENCES "RepositoryConnection"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -667,3 +1145,129 @@ ALTER TABLE "AzureDevOpsConnection" ADD CONSTRAINT "AzureDevOpsConnection_projec
 
 -- AddForeignKey
 ALTER TABLE "AzureWorkItem" ADD CONSTRAINT "AzureWorkItem_projectId_fkey" FOREIGN KEY ("projectId") REFERENCES "Project"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ContentTemplate" ADD CONSTRAINT "ContentTemplate_projectId_fkey" FOREIGN KEY ("projectId") REFERENCES "Project"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ContentTemplate" ADD CONSTRAINT "ContentTemplate_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "DeliveryDestination" ADD CONSTRAINT "DeliveryDestination_projectId_fkey" FOREIGN KEY ("projectId") REFERENCES "Project"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "DeliveryDestination" ADD CONSTRAINT "DeliveryDestination_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "DeliverySchedule" ADD CONSTRAINT "DeliverySchedule_templateId_fkey" FOREIGN KEY ("templateId") REFERENCES "ContentTemplate"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "DeliverySchedule" ADD CONSTRAINT "DeliverySchedule_projectId_fkey" FOREIGN KEY ("projectId") REFERENCES "Project"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "DeliverySchedule" ADD CONSTRAINT "DeliverySchedule_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "DeliveryScheduleDestination" ADD CONSTRAINT "DeliveryScheduleDestination_scheduleId_fkey" FOREIGN KEY ("scheduleId") REFERENCES "DeliverySchedule"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "DeliveryScheduleDestination" ADD CONSTRAINT "DeliveryScheduleDestination_destinationId_fkey" FOREIGN KEY ("destinationId") REFERENCES "DeliveryDestination"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "DeliveryExecution" ADD CONSTRAINT "DeliveryExecution_scheduleId_fkey" FOREIGN KEY ("scheduleId") REFERENCES "DeliverySchedule"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "DeliveryExecution" ADD CONSTRAINT "DeliveryExecution_automationRuleId_fkey" FOREIGN KEY ("automationRuleId") REFERENCES "AutomationRule"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "DeliveryExecution" ADD CONSTRAINT "DeliveryExecution_projectId_fkey" FOREIGN KEY ("projectId") REFERENCES "Project"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "DeliveryExecution" ADD CONSTRAINT "DeliveryExecution_triggeredById_fkey" FOREIGN KEY ("triggeredById") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "DeliveryExecution" ADD CONSTRAINT "DeliveryExecution_approvedById_fkey" FOREIGN KEY ("approvedById") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "DeliveryAttempt" ADD CONSTRAINT "DeliveryAttempt_executionId_fkey" FOREIGN KEY ("executionId") REFERENCES "DeliveryExecution"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "DeliveryAttempt" ADD CONSTRAINT "DeliveryAttempt_destinationId_fkey" FOREIGN KEY ("destinationId") REFERENCES "DeliveryDestination"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "AutomationRule" ADD CONSTRAINT "AutomationRule_templateId_fkey" FOREIGN KEY ("templateId") REFERENCES "ContentTemplate"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "AutomationRule" ADD CONSTRAINT "AutomationRule_projectId_fkey" FOREIGN KEY ("projectId") REFERENCES "Project"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "AutomationRule" ADD CONSTRAINT "AutomationRule_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "AutomationRuleDestination" ADD CONSTRAINT "AutomationRuleDestination_ruleId_fkey" FOREIGN KEY ("ruleId") REFERENCES "AutomationRule"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "AutomationRuleDestination" ADD CONSTRAINT "AutomationRuleDestination_destinationId_fkey" FOREIGN KEY ("destinationId") REFERENCES "DeliveryDestination"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ReleaseTemplate" ADD CONSTRAINT "ReleaseTemplate_projectId_fkey" FOREIGN KEY ("projectId") REFERENCES "Project"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ReleaseTemplate" ADD CONSTRAINT "ReleaseTemplate_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProjectRelease" ADD CONSTRAINT "ProjectRelease_projectId_fkey" FOREIGN KEY ("projectId") REFERENCES "Project"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProjectRelease" ADD CONSTRAINT "ProjectRelease_repositoryId_fkey" FOREIGN KEY ("repositoryId") REFERENCES "RepositoryConnection"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProjectRelease" ADD CONSTRAINT "ProjectRelease_previousReleaseId_fkey" FOREIGN KEY ("previousReleaseId") REFERENCES "ProjectRelease"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProjectRelease" ADD CONSTRAINT "ProjectRelease_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProjectReleaseChange" ADD CONSTRAINT "ProjectReleaseChange_releaseId_fkey" FOREIGN KEY ("releaseId") REFERENCES "ProjectRelease"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProjectReleaseNote" ADD CONSTRAINT "ProjectReleaseNote_releaseId_fkey" FOREIGN KEY ("releaseId") REFERENCES "ProjectRelease"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProjectReleaseNote" ADD CONSTRAINT "ProjectReleaseNote_templateId_fkey" FOREIGN KEY ("templateId") REFERENCES "ReleaseTemplate"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProjectReleaseNote" ADD CONSTRAINT "ProjectReleaseNote_editedById_fkey" FOREIGN KEY ("editedById") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProjectReleaseNoteVersion" ADD CONSTRAINT "ProjectReleaseNoteVersion_noteId_fkey" FOREIGN KEY ("noteId") REFERENCES "ProjectReleaseNote"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProjectReleaseNoteVersion" ADD CONSTRAINT "ProjectReleaseNoteVersion_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProjectReleaseApproval" ADD CONSTRAINT "ProjectReleaseApproval_releaseId_fkey" FOREIGN KEY ("releaseId") REFERENCES "ProjectRelease"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProjectReleaseApproval" ADD CONSTRAINT "ProjectReleaseApproval_noteId_fkey" FOREIGN KEY ("noteId") REFERENCES "ProjectReleaseNote"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProjectReleaseApproval" ADD CONSTRAINT "ProjectReleaseApproval_reviewerId_fkey" FOREIGN KEY ("reviewerId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProjectReleasePublication" ADD CONSTRAINT "ProjectReleasePublication_releaseId_fkey" FOREIGN KEY ("releaseId") REFERENCES "ProjectRelease"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProjectReleasePublication" ADD CONSTRAINT "ProjectReleasePublication_noteId_fkey" FOREIGN KEY ("noteId") REFERENCES "ProjectReleaseNote"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProjectReleasePublication" ADD CONSTRAINT "ProjectReleasePublication_destinationId_fkey" FOREIGN KEY ("destinationId") REFERENCES "DeliveryDestination"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProjectReleasePublication" ADD CONSTRAINT "ProjectReleasePublication_publishedById_fkey" FOREIGN KEY ("publishedById") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ReleaseActivityLog" ADD CONSTRAINT "ReleaseActivityLog_releaseId_fkey" FOREIGN KEY ("releaseId") REFERENCES "ProjectRelease"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ReleaseActivityLog" ADD CONSTRAINT "ReleaseActivityLog_actorId_fkey" FOREIGN KEY ("actorId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;

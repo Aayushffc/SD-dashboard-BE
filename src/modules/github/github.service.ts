@@ -23,6 +23,14 @@ const GITHUB_HEADERS_BASE: Record<string, string> = {
 interface GitHubStatePayload {
   sub: string;
   purpose: 'github-oauth';
+  returnTo?: string;
+}
+
+function sanitizeReturnTo(raw?: string): string {
+  if (raw && raw.startsWith('/') && !raw.startsWith('//')) {
+    return raw;
+  }
+  return '/projects';
 }
 
 export interface WorkflowDispatchInputDef {
@@ -264,13 +272,17 @@ export class GithubService {
       select: { provider: true, access_token: true },
     });
 
-    const oauthAcc = accounts.find(
+    const oauthAccounts = accounts.filter(
       (a) => a.provider === GITHUB_OAUTH_PROVIDER || a.provider === 'github',
     );
-    const patAcc = accounts.find((a) => a.provider === GITHUB_PAT_PROVIDER);
+    const patAccounts = accounts.filter((a) => a.provider === GITHUB_PAT_PROVIDER);
 
-    push('oauth', oauthAcc?.access_token);
-    push('saved-pat', patAcc?.access_token);
+    for (const acc of oauthAccounts) {
+      push('oauth', acc.access_token);
+    }
+    for (const acc of patAccounts) {
+      push('saved-pat', acc.access_token);
+    }
     push('env-token', this.configService.get<string>('integrations.githubToken'));
 
     return candidates;
@@ -359,6 +371,26 @@ export class GithubService {
     return `GitHub API error (${res.status}) during ${context}${ghMessage ? `: ${ghMessage}` : '.'}`;
   }
 
+  private async fetchTokenOrganizations(token: string): Promise<string[]> {
+    try {
+      const res = await fetch('https://api.github.com/user/orgs?per_page=50', {
+        headers: {
+          ...GITHUB_HEADERS_BASE,
+          Authorization: `Bearer ${token}`,
+        },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (!res.ok) return [];
+      const orgs = (await res.json()) as Array<{ login?: string }>;
+      return orgs
+        .map((o) => o.login)
+        .filter((v): v is string => Boolean(v))
+        .sort((a, b) => a.localeCompare(b));
+    } catch {
+      return [];
+    }
+  }
+
   async getOAuthStatus(userId: string) {
     const cfg = this.getOAuthConfig();
     const accounts = await this.prisma.account.findMany({
@@ -368,25 +400,54 @@ export class GithubService {
         access_token: { not: null },
       },
       orderBy: { updatedAt: 'desc' },
-      select: { provider: true, session_state: true, access_token: true },
+      select: {
+        provider: true,
+        providerAccountId: true,
+        session_state: true,
+        scope: true,
+        access_token: true,
+        updatedAt: true,
+      },
     });
 
-    const oauthAccount = accounts.find(
-      (a) => a.provider === GITHUB_OAUTH_PROVIDER || a.provider === 'github',
+    const connectedAccounts = await Promise.all(
+      accounts.map(async (acc) => {
+        const organizations = acc.access_token
+          ? await this.fetchTokenOrganizations(acc.access_token)
+          : [];
+        return {
+          id: `${acc.provider}::${acc.providerAccountId}`,
+          kind: (acc.provider === GITHUB_PAT_PROVIDER ? 'pat' : 'oauth') as 'oauth' | 'pat',
+          username: acc.session_state ?? 'github-user',
+          scopes: acc.scope ?? null,
+          organizations,
+          updatedAt: acc.updatedAt,
+        };
+      }),
     );
-    const patAccount = accounts.find((a) => a.provider === GITHUB_PAT_PROVIDER);
+
+    const oauthAccount = connectedAccounts.find((a) => a.kind === 'oauth');
+    const patAccount = connectedAccounts.find((a) => a.kind === 'pat');
+    const allOrgs = Array.from(
+      new Set(connectedAccounts.flatMap((a) => a.organizations)),
+    ).sort((a, b) => a.localeCompare(b));
 
     return {
       oauthConfigured: cfg.configured,
-      connected: Boolean(oauthAccount?.access_token),
-      githubUsername: oauthAccount?.session_state ?? null,
-      patConfigured: Boolean(patAccount?.access_token),
-      patUsername: patAccount?.session_state ?? null,
+      connected: Boolean(oauthAccount),
+      githubUsername: oauthAccount?.username ?? null,
+      patConfigured: Boolean(patAccount),
+      patUsername: patAccount?.username ?? null,
       callbackUrl: cfg.redirectUri,
+      accounts: connectedAccounts,
+      organizations: allOrgs,
     };
   }
 
-  async createOAuthAuthorizeUrl(userId: string): Promise<{ url: string }> {
+  async createOAuthAuthorizeUrl(
+    userId: string,
+    returnTo?: string,
+  ): Promise<{ url: string }> {
     const cfg = this.getOAuthConfig();
     if (!cfg.configured) {
       throw new BadRequestException(
@@ -396,7 +457,11 @@ export class GithubService {
 
     const secret = this.configService.get<string>('auth.jwtSecret');
     const state = await this.jwtService.signAsync(
-      { sub: userId, purpose: 'github-oauth' } satisfies GitHubStatePayload,
+      {
+        sub: userId,
+        purpose: 'github-oauth',
+        returnTo: sanitizeReturnTo(returnTo),
+      } satisfies GitHubStatePayload,
       { secret, expiresIn: '10m' },
     );
 
@@ -405,6 +470,7 @@ export class GithubService {
       redirect_uri: cfg.redirectUri,
       scope: 'repo workflow read:org read:user',
       state,
+      prompt: 'select_account',
     });
 
     return {
@@ -418,14 +484,14 @@ export class GithubService {
     errorParam: string | undefined,
   ): Promise<string> {
     const cfg = this.getOAuthConfig();
-    const baseRedirect = `${cfg.frontendUrl}/projects`;
+    let returnTo = '/projects';
 
     if (errorParam) {
-      return `${baseRedirect}?github_error=${encodeURIComponent(errorParam)}`;
+      return `${cfg.frontendUrl}${returnTo}?github_error=${encodeURIComponent(errorParam)}`;
     }
 
     if (!code || !state) {
-      return `${baseRedirect}?github_error=${encodeURIComponent('Missing OAuth code or state')}`;
+      return `${cfg.frontendUrl}${returnTo}?github_error=${encodeURIComponent('Missing OAuth code or state')}`;
     }
 
     const secret = this.configService.get<string>('auth.jwtSecret');
@@ -437,9 +503,12 @@ export class GithubService {
       if (payload.purpose !== 'github-oauth' || !payload.sub) {
         throw new Error('Invalid OAuth state');
       }
+      returnTo = sanitizeReturnTo(payload.returnTo);
     } catch {
-      return `${baseRedirect}?github_error=${encodeURIComponent('Expired or invalid OAuth state')}`;
+      return `${cfg.frontendUrl}${returnTo}?github_error=${encodeURIComponent('Expired or invalid OAuth state')}`;
     }
+
+    const baseRedirect = `${cfg.frontendUrl}${returnTo}`;
 
     const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
       method: 'POST',
@@ -538,17 +607,25 @@ export class GithubService {
 
     const ghUser = (await userRes.json()) as { id: number; login: string };
     const scopes = userRes.headers.get('x-oauth-scopes') ?? 'pat';
+    const providerAccountId = `${userId}-${ghUser.id}`;
 
-    await this.prisma.account.deleteMany({
-      where: { userId, provider: GITHUB_PAT_PROVIDER },
-    });
-
-    await this.prisma.account.create({
-      data: {
+    await this.prisma.account.upsert({
+      where: {
+        provider_providerAccountId: {
+          provider: GITHUB_PAT_PROVIDER,
+          providerAccountId,
+        },
+      },
+      update: {
+        access_token: trimmed,
+        scope: scopes,
+        session_state: ghUser.login,
+      },
+      create: {
         userId,
         type: 'token',
         provider: GITHUB_PAT_PROVIDER,
-        providerAccountId: `${userId}-${ghUser.id}`,
+        providerAccountId,
         access_token: trimmed,
         token_type: 'bearer',
         scope: scopes,
@@ -557,6 +634,34 @@ export class GithubService {
     });
 
     return { saved: true, githubUsername: ghUser.login };
+  }
+
+  async removeConnectedAccount(userId: string, accountId: string) {
+    const decoded = decodeURIComponent(accountId);
+    const sepIdx = decoded.indexOf('::');
+    if (sepIdx <= 0) {
+      throw new BadRequestException('Invalid connected GitHub account identifier.');
+    }
+    const provider = decoded.slice(0, sepIdx);
+    const providerAccountId = decoded.slice(sepIdx + 2);
+    if (
+      !providerAccountId ||
+      ![GITHUB_OAUTH_PROVIDER, 'github', GITHUB_PAT_PROVIDER].includes(provider)
+    ) {
+      throw new BadRequestException('Unsupported GitHub account provider.');
+    }
+
+    const deleted = await this.prisma.account.deleteMany({
+      where: {
+        userId,
+        provider,
+        providerAccountId,
+      },
+    });
+    if (deleted.count === 0) {
+      throw new NotFoundException('Connected GitHub account not found.');
+    }
+    return { removed: true };
   }
 
   async clearPatToken(userId: string) {
@@ -690,7 +795,7 @@ export class GithubService {
       coords.repo,
       dto.projectId,
       dto.token,
-      dto.importReadmeToDocs ?? true,
+      dto.importReadmeToDocs ?? false,
       userId,
     );
   }
@@ -703,7 +808,7 @@ export class GithubService {
       existing.repo,
       existing.projectId,
       token,
-      true,
+      false,
       userId,
     );
   }
@@ -1053,6 +1158,7 @@ export class GithubService {
     owner: string,
     repo: string,
     explicitToken?: string | null,
+    fetchExtraDocs = false,
   ) {
     const repoAttempt = await this.fetchWithTokenFallback(
       userId,
@@ -1141,22 +1247,26 @@ export class GithubService {
         }[])
       : [];
 
-    const docsFolderFiles = treeSummary.docFiles
-      .filter((d) => d.path.toLowerCase() !== 'readme.md')
-      .slice(0, 10);
+    const docsFolderFiles = fetchExtraDocs
+      ? treeSummary.docFiles
+          .filter((d) => d.path.toLowerCase() !== 'readme.md')
+          .slice(0, 10)
+      : [];
 
-    const extraDocs = await Promise.all(
-      docsFolderFiles.map(async (d) => ({
-        path: d.path,
-        content: await this.fetchRawRepoFile(
-          userId,
-          owner,
-          repo,
-          d.path,
-          effectiveToken,
-        ),
-      })),
-    );
+    const extraDocs = fetchExtraDocs
+      ? await Promise.all(
+          docsFolderFiles.map(async (d) => ({
+            path: d.path,
+            content: await this.fetchRawRepoFile(
+              userId,
+              owner,
+              repo,
+              d.path,
+              effectiveToken,
+            ),
+          })),
+        )
+      : [];
 
     return {
       repoJson,
@@ -1194,7 +1304,13 @@ export class GithubService {
   ) {
     const hubProject = await this.requireRepoHubProject(projectId);
     const { repoJson, readmeContent, extraDocs, runs, prs } =
-      await this.fetchGitHubSyncPayload(userId, owner, repo, explicitToken);
+      await this.fetchGitHubSyncPayload(
+        userId,
+        owner,
+        repo,
+        explicitToken,
+        importReadmeToDocs,
+      );
     const now = new Date();
     const openPrCount = prs.filter((p) => p.state === 'open').length;
 
