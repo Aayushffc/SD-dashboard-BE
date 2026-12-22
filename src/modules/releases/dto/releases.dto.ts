@@ -107,7 +107,6 @@ export const collectChangesSchema = z.object({
   headRef: z.string().trim().max(120).optional().nullable(),
   includeGitHub: z.boolean().default(true),
   includeAzure: z.boolean().default(true),
-  forceRefresh: z.boolean().default(false),
 });
 
 export const addManualChangeSchema = z.object({
@@ -185,19 +184,20 @@ export const createReleaseTemplateSchema = z.object({
 
 export const updateReleaseTemplateSchema = createReleaseTemplateSchema.partial();
 
-export const repoAutomationSchema = z.object({
-  autoReleaseOnPush: z.boolean(),
-  autoReleaseBranches: z
-    .array(z.string().trim().min(1))
-    .default(['main', 'master', 'staging', 'dev']),
+export const createReleaseFromPrSchema = z.object({
+  repositoryId: z.string().trim().min(1, 'Repository is required'),
+  branch: z.string().trim().min(1, 'Branch is required').max(120),
+  prNumber: z.number().int().positive().optional().nullable(),
+  version: z.string().trim().max(60).optional().nullable(),
+  name: z.string().trim().max(140).optional().nullable(),
+  environment: projectReleaseEnvironmentEnum.optional().nullable(),
 });
 
-export const simulatePushReleaseSchema = z.object({
-  repositoryId: z.string().trim().min(1),
-  branch: z.string().trim().min(1).default('main'),
-  commitMessage: z.string().trim().min(2).max(1000),
-  commitSha: z.string().trim().max(64).optional(),
-  author: z.string().trim().max(100).optional(),
+export const repoAutomationSchema = z.object({
+  autoReleaseOnPush: z.boolean(),
+  autoReleaseBranches: z.array(z.string().trim().min(1)).default([]),
+  autoPublishToGitHub: z.boolean().optional(),
+  autoReleaseNotify: z.boolean().optional(),
 });
 
 export type CreateReleaseDto = z.infer<typeof createReleaseSchema>;
@@ -207,10 +207,9 @@ export type AddManualChangeDto = z.infer<typeof addManualChangeSchema>;
 export type UpdateChangeDto = z.infer<typeof updateChangeSchema>;
 export type GenerateNotesDto = z.infer<typeof generateNotesSchema>;
 export type UpdateNoteDto = z.infer<typeof updateNoteSchema>;
-export type RewriteNoteDto = z.infer<typeof rewriteNoteSchema>;
 export type ApprovalDecisionDto = z.infer<typeof approvalDecisionSchema>;
 export type PublishReleaseDto = z.infer<typeof publishReleaseSchema>;
 export type CreateReleaseTemplateDto = z.infer<typeof createReleaseTemplateSchema>;
 export type UpdateReleaseTemplateDto = z.infer<typeof updateReleaseTemplateSchema>;
+export type CreateReleaseFromPrDto = z.infer<typeof createReleaseFromPrSchema>;
 export type RepoAutomationDto = z.infer<typeof repoAutomationSchema>;
-export type SimulatePushReleaseDto = z.infer<typeof simulatePushReleaseSchema>;

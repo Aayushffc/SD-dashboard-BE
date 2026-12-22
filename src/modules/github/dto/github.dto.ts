@@ -2,8 +2,10 @@ import { z } from 'zod';
 
 export const connectRepoSchema = z.object({
   repoInput: z.string().trim().min(3).max(250),
-  projectId: z.string().optional().nullable(),
-  autoCreateProject: z.boolean().optional().default(false),
+  projectId: z
+    .string()
+    .trim()
+    .min(1, 'Select a Project to connect this repository to.'),
   token: z.string().trim().optional().nullable(),
   importReadmeToDocs: z.boolean().optional().default(true),
 });

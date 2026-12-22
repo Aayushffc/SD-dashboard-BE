@@ -418,7 +418,7 @@ export class GithubService {
     errorParam: string | undefined,
   ): Promise<string> {
     const cfg = this.getOAuthConfig();
-    const baseRedirect = `${cfg.frontendUrl}/github`;
+    const baseRedirect = `${cfg.frontendUrl}/projects`;
 
     if (errorParam) {
       return `${baseRedirect}?github_error=${encodeURIComponent(errorParam)}`;
@@ -688,8 +688,7 @@ export class GithubService {
     return this.persistGitHubSync(
       coords.owner,
       coords.repo,
-      dto.projectId || null,
-      dto.autoCreateProject ?? false,
+      dto.projectId,
       dto.token,
       dto.importReadmeToDocs ?? true,
       userId,
@@ -703,7 +702,6 @@ export class GithubService {
       existing.owner,
       existing.repo,
       existing.projectId,
-      false,
       token,
       true,
       userId,
@@ -1171,99 +1169,34 @@ export class GithubService {
     };
   }
 
-  private async resolveOrCreateRepoHubProject(params: {
-    userId: string;
-    fullName: string;
-    repoName: string;
-    description: string | null;
-    requestedProjectId: string | null;
-    autoCreateProject: boolean;
-  }): Promise<{ id: string; code: string; name: string } | null> {
-    if (params.requestedProjectId && params.requestedProjectId !== 'AUTO') {
-      return this.prisma.project.findUnique({
-        where: { id: params.requestedProjectId },
-        select: { id: true, code: true, name: true },
-      });
-    }
-
-    if (!params.autoCreateProject && params.requestedProjectId !== 'AUTO') {
-      return null;
-    }
-
-    // Reuse existing Hub Project if this repo was already linked to one
-    const existingRepo = await this.prisma.repositoryConnection.findUnique({
-      where: { fullName: params.fullName },
-      include: { project: { select: { id: true, code: true, name: true } } },
-    });
-    if (existingRepo?.project) {
-      return existingRepo.project;
-    }
-
-    const baseCode =
-      params.repoName
-        .toUpperCase()
-        .replace(/[^A-Z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 20) || 'GH-REPO';
-
-    const existingByCode = await this.prisma.project.findUnique({
-      where: { code: baseCode },
+  private async requireRepoHubProject(
+    requestedProjectId: string,
+  ): Promise<{ id: string; code: string; name: string }> {
+    const project = await this.prisma.project.findUnique({
+      where: { id: requestedProjectId },
       select: { id: true, code: true, name: true },
     });
-    if (existingByCode && existingByCode.name.toLowerCase() === params.repoName.toLowerCase()) {
-      return existingByCode;
+    if (!project) {
+      throw new NotFoundException(
+        'Selected Project not found. Every repository must belong to a Project.',
+      );
     }
-
-    let candidateCode = baseCode;
-    let suffix = 2;
-    while (
-      await this.prisma.project.findUnique({
-        where: { code: candidateCode },
-        select: { id: true },
-      })
-    ) {
-      const tag = `-${suffix}`;
-      candidateCode = `${baseCode.slice(0, Math.max(1, 20 - tag.length))}${tag}`;
-      suffix += 1;
-    }
-
-    return this.prisma.project.create({
-      data: {
-        code: candidateCode,
-        name: params.repoName,
-        description:
-          params.description || `Hub project created from GitHub repository ${params.fullName}.`,
-        status: 'ACTIVE',
-        techStack: 'GitHub',
-        ownerId: params.userId,
-      },
-      select: { id: true, code: true, name: true },
-    });
+    return project;
   }
 
   private async persistGitHubSync(
     owner: string,
     repo: string,
-    projectId: string | null,
-    autoCreateProject: boolean,
+    projectId: string,
     explicitToken: string | null | undefined,
     importReadmeToDocs: boolean,
     userId: string,
   ) {
+    const hubProject = await this.requireRepoHubProject(projectId);
     const { repoJson, readmeContent, extraDocs, runs, prs } =
       await this.fetchGitHubSyncPayload(userId, owner, repo, explicitToken);
     const now = new Date();
     const openPrCount = prs.filter((p) => p.state === 'open').length;
-
-    const hubProject = await this.resolveOrCreateRepoHubProject({
-      userId,
-      fullName: repoJson.full_name,
-      repoName: repo,
-      description: repoJson.description,
-      requestedProjectId: projectId,
-      autoCreateProject,
-    });
-    const resolvedProjectId = hubProject?.id ?? projectId ?? null;
 
     const savedRepo = await this.prisma.repositoryConnection.upsert({
       where: { fullName: repoJson.full_name },
@@ -1278,7 +1211,7 @@ export class GithubService {
         openPrCount,
         ...(readmeContent !== null ? { readmeContent, readmeSyncedAt: now } : {}),
         lastSyncedAt: now,
-        ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+        projectId: hubProject.id,
       },
       create: {
         provider: 'GITHUB',
@@ -1294,7 +1227,7 @@ export class GithubService {
         readmeContent,
         readmeSyncedAt: readmeContent ? now : null,
         lastSyncedAt: now,
-        projectId: resolvedProjectId,
+        projectId: hubProject.id,
       },
     });
 
@@ -1564,5 +1497,441 @@ export class GithubService {
 
     const json = (await response.json()) as { id: number; html_url: string };
     return { ok: true, id: String(json.id), htmlUrl: json.html_url };
+  }
+
+  async getRepoBranchesAndTags(userId: string, repositoryId: string) {
+    const repo = await this.getRepositoryOrThrow(repositoryId);
+    const base = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
+    const [branchesRes, tagsRes] = await Promise.all([
+      this.fetchWithTokenFallback(userId, `${base}/branches?per_page=50`),
+      this.fetchWithTokenFallback(userId, `${base}/tags?per_page=30`),
+    ]);
+
+    const branches = branchesRes.response.ok
+      ? ((await branchesRes.response.json()) as Array<{ name: string }>).map((b) => b.name)
+      : [repo.defaultBranch];
+    const tags = tagsRes.response.ok
+      ? ((await tagsRes.response.json()) as Array<{ name: string }>).map((t) => t.name)
+      : [];
+
+    if (!branches.includes(repo.defaultBranch)) {
+      branches.unshift(repo.defaultBranch);
+    }
+
+    return {
+      repositoryId: repo.id,
+      fullName: repo.fullName,
+      defaultBranch: repo.defaultBranch,
+      branches,
+      tags,
+    };
+  }
+
+  async getPullRequestWithCommits(
+    userId: string,
+    fullName: string,
+    prNumber: number,
+  ): Promise<{
+    number: number;
+    title: string;
+    body: string;
+    author: string;
+    labels: string[];
+    htmlUrl: string;
+    headBranch: string;
+    baseBranch: string;
+    mergedAt: string | null;
+    mergeCommitSha: string | null;
+    commits: Array<{ sha: string; message: string; author: string; htmlUrl: string }>;
+  } | null> {
+    const [owner, repo] = fullName.split('/');
+    if (!owner || !repo) return null;
+    const base = `https://api.github.com/repos/${owner}/${repo}`;
+
+    const [prRes, commitsRes] = await Promise.all([
+      this.fetchWithTokenFallback(userId, `${base}/pulls/${prNumber}`),
+      this.fetchWithTokenFallback(userId, `${base}/pulls/${prNumber}/commits?per_page=50`),
+    ]);
+    if (!prRes.response.ok) return null;
+
+    const prJson = (await prRes.response.json()) as {
+      number: number;
+      title: string;
+      body?: string | null;
+      html_url: string;
+      merged_at?: string | null;
+      merge_commit_sha?: string | null;
+      user?: { login?: string } | null;
+      labels?: Array<{ name?: string }>;
+      head?: { ref?: string };
+      base?: { ref?: string };
+    };
+
+    const commits = commitsRes.response.ok
+      ? ((await commitsRes.response.json()) as Array<{
+          sha: string;
+          html_url: string;
+          commit?: { message?: string; author?: { name?: string } };
+          author?: { login?: string } | null;
+        }>).map((pc) => ({
+          sha: pc.sha,
+          message: pc.commit?.message ?? pc.sha.slice(0, 7),
+          author: pc.author?.login ?? pc.commit?.author?.name ?? 'GitHub',
+          htmlUrl: pc.html_url,
+        }))
+      : [];
+
+    return {
+      number: prJson.number,
+      title: prJson.title,
+      body: prJson.body ?? '',
+      author: prJson.user?.login ?? 'GitHub',
+      labels: (prJson.labels ?? []).map((l) => l.name ?? '').filter(Boolean),
+      htmlUrl: prJson.html_url,
+      headBranch: prJson.head?.ref ?? 'feature',
+      baseBranch: prJson.base?.ref ?? 'main',
+      mergedAt: prJson.merged_at ?? null,
+      mergeCommitSha: prJson.merge_commit_sha ?? null,
+      commits,
+    };
+  }
+
+  async getLatestMergedPrOnBranch(
+    userId: string,
+    repositoryId: string,
+    requestedBranch?: string | null,
+    requestedPrNumber?: number | null,
+  ) {
+    const repo = await this.getRepositoryOrThrow(repositoryId);
+    const refs = await this.getRepoBranchesAndTags(userId, repositoryId);
+    const selectedBranch =
+      requestedBranch && refs.branches.includes(requestedBranch)
+        ? requestedBranch
+        : repo.defaultBranch;
+
+    const base = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
+    const [prsAttempt, commitsAttempt] = await Promise.all([
+      this.fetchWithTokenFallback(
+        userId,
+        `${base}/pulls?state=closed&base=${encodeURIComponent(selectedBranch)}&sort=updated&direction=desc&per_page=20`,
+      ),
+      this.fetchWithTokenFallback(
+        userId,
+        `${base}/commits?sha=${encodeURIComponent(selectedBranch)}&per_page=10`,
+      ),
+    ]);
+
+    const rawPrs = prsAttempt.response.ok
+      ? ((await prsAttempt.response.json()) as Array<{
+          number: number;
+          title: string;
+          body?: string | null;
+          merged_at?: string | null;
+          merge_commit_sha?: string | null;
+          html_url: string;
+          user?: { login?: string } | null;
+          labels?: Array<{ name?: string }>;
+          head?: { ref?: string };
+          base?: { ref?: string };
+        }>)
+      : [];
+
+    const mergedPrs = rawPrs
+      .filter((pr) => Boolean(pr.merged_at))
+      .sort(
+        (a, b) =>
+          new Date(b.merged_at ?? 0).getTime() - new Date(a.merged_at ?? 0).getTime(),
+      );
+
+    const recentMergedPrs = mergedPrs.slice(0, 10).map((pr) => ({
+      number: pr.number,
+      title: pr.title,
+      author: pr.user?.login ?? 'GitHub',
+      headBranch: pr.head?.ref ?? 'feature',
+      baseBranch: pr.base?.ref ?? selectedBranch,
+      mergedAt: pr.merged_at ?? null,
+      mergeCommitSha: pr.merge_commit_sha ?? null,
+      htmlUrl: pr.html_url,
+    }));
+
+    const targetPrNumber =
+      requestedPrNumber && Number.isFinite(requestedPrNumber)
+        ? requestedPrNumber
+        : recentMergedPrs[0]?.number ?? null;
+
+    const latestPr = targetPrNumber
+      ? await this.getPullRequestWithCommits(userId, repo.fullName, targetPrNumber)
+      : null;
+
+    const recentCommits = commitsAttempt.response.ok
+      ? ((await commitsAttempt.response.json()) as Array<{
+          sha: string;
+          html_url: string;
+          commit?: { message?: string; author?: { name?: string; date?: string } };
+          author?: { login?: string } | null;
+        }>).map((c) => ({
+          sha: c.sha,
+          shortSha: c.sha.slice(0, 7),
+          message: c.commit?.message?.split('\n')[0] ?? c.sha.slice(0, 7),
+          fullMessage: c.commit?.message ?? '',
+          author: c.author?.login ?? c.commit?.author?.name ?? 'GitHub',
+          date: c.commit?.author?.date ?? null,
+          htmlUrl: c.html_url,
+        }))
+      : [];
+
+    return {
+      repositoryId: repo.id,
+      projectId: repo.projectId,
+      fullName: repo.fullName,
+      defaultBranch: repo.defaultBranch,
+      branches: refs.branches,
+      tags: refs.tags,
+      selectedBranch,
+      latestPr,
+      recentMergedPrs,
+      recentCommits,
+    };
+  }
+
+  async getBranchHeadSha(
+    userId: string,
+    fullName: string,
+    branch: string,
+  ): Promise<{ sha: string; htmlUrl: string; message: string; author: string } | null> {
+    const [owner, repo] = fullName.split('/');
+    if (!owner || !repo) return null;
+
+    const { response } = await this.fetchWithTokenFallback(
+      userId,
+      `https://api.github.com/repos/${owner}/${repo}/branches/${encodeURIComponent(branch)}`,
+    );
+    if (!response.ok) return null;
+    const json = (await response.json()) as {
+      commit?: {
+        sha?: string;
+        html_url?: string;
+        commit?: { message?: string; author?: { name?: string } };
+        author?: { login?: string } | null;
+      };
+    };
+    const sha = json.commit?.sha;
+    if (!sha) return null;
+    return {
+      sha,
+      htmlUrl: json.commit?.html_url ?? `https://github.com/${fullName}/commit/${sha}`,
+      message: json.commit?.commit?.message ?? 'Branch head update',
+      author: json.commit?.author?.login ?? json.commit?.commit?.author?.name ?? 'GitHub',
+    };
+  }
+
+  async enrichPushWithPullRequests(params: {
+    userId: string;
+    fullName: string;
+    beforeSha?: string | null;
+    afterSha?: string | null;
+    branch: string;
+    inlineCommits?: Array<{ sha: string; message: string; author: string; url?: string }>;
+  }): Promise<{
+    commits: Array<{ sha: string; message: string; author: string; url: string }>;
+    pullRequests: Array<{
+      number: number;
+      title: string;
+      body: string;
+      author: string;
+      labels: string[];
+      htmlUrl: string;
+      headBranch: string;
+      baseBranch: string;
+      commits: Array<{ sha: string; message: string; author: string }>;
+    }>;
+  }> {
+    const [owner, repo] = params.fullName.split('/');
+    if (!owner || !repo) {
+      return { commits: [], pullRequests: [] };
+    }
+    const base = `https://api.github.com/repos/${owner}/${repo}`;
+
+    let commits: Array<{ sha: string; message: string; author: string; url: string }> = (
+      params.inlineCommits ?? []
+    ).map((c) => ({
+      sha: c.sha,
+      message: c.message,
+      author: c.author,
+      url: c.url ?? `https://github.com/${params.fullName}/commit/${c.sha}`,
+    }));
+
+    const zeroSha = /^0+$/;
+    if (
+      params.beforeSha &&
+      params.afterSha &&
+      !zeroSha.test(params.beforeSha) &&
+      params.beforeSha !== params.afterSha
+    ) {
+      const cmpRes = await this.fetchWithTokenFallback(
+        params.userId,
+        `${base}/compare/${encodeURIComponent(params.beforeSha)}...${encodeURIComponent(params.afterSha)}`,
+      );
+      if (cmpRes.response.ok) {
+        const cmpJson = (await cmpRes.response.json()) as {
+          commits?: Array<{
+            sha: string;
+            html_url: string;
+            commit?: { message?: string; author?: { name?: string } };
+            author?: { login?: string } | null;
+          }>;
+        };
+        if (cmpJson.commits && cmpJson.commits.length > 0) {
+          commits = cmpJson.commits.map((c) => ({
+            sha: c.sha,
+            message: c.commit?.message ?? '',
+            author: c.author?.login ?? c.commit?.author?.name ?? 'GitHub',
+            url: c.html_url,
+          }));
+        }
+      }
+    }
+
+    const prNumbers = new Set<number>();
+    for (const c of commits) {
+      const mergeMatch = c.message.match(/Merge pull request #(\d+)/i);
+      if (mergeMatch) prNumbers.add(Number(mergeMatch[1]));
+      const squashMatch = c.message.match(/\(#(\d+)\)/);
+      if (squashMatch) prNumbers.add(Number(squashMatch[1]));
+    }
+
+    // Also query GitHub /commits/{sha}/pulls for up to 8 recent commits in the push
+    for (const c of commits.slice(0, 8)) {
+      if (!c.sha || c.sha.length < 7) continue;
+      const assocRes = await this.fetchWithTokenFallback(
+        params.userId,
+        `${base}/commits/${encodeURIComponent(c.sha)}/pulls`,
+      );
+      if (assocRes.response.ok) {
+        const list = (await assocRes.response.json()) as Array<{ number?: number }>;
+        for (const item of list) {
+          if (typeof item.number === 'number') prNumbers.add(item.number);
+        }
+      }
+    }
+
+    const pullRequests: Array<{
+      number: number;
+      title: string;
+      body: string;
+      author: string;
+      labels: string[];
+      htmlUrl: string;
+      headBranch: string;
+      baseBranch: string;
+      commits: Array<{ sha: string; message: string; author: string }>;
+    }> = [];
+
+    for (const prNum of Array.from(prNumbers).slice(0, 10)) {
+      const [prRes, prCommitsRes] = await Promise.all([
+        this.fetchWithTokenFallback(params.userId, `${base}/pulls/${prNum}`),
+        this.fetchWithTokenFallback(params.userId, `${base}/pulls/${prNum}/commits?per_page=30`),
+      ]);
+      if (!prRes.response.ok) continue;
+      const prJson = (await prRes.response.json()) as {
+        number: number;
+        title: string;
+        body?: string | null;
+        html_url: string;
+        user?: { login?: string } | null;
+        labels?: Array<{ name?: string }>;
+        head?: { ref?: string };
+        base?: { ref?: string };
+      };
+      const prCommits = prCommitsRes.response.ok
+        ? ((await prCommitsRes.response.json()) as Array<{
+            sha: string;
+            commit?: { message?: string; author?: { name?: string } };
+            author?: { login?: string } | null;
+          }>).map((pc) => ({
+            sha: pc.sha.slice(0, 7),
+            message: pc.commit?.message?.split('\n')[0] ?? pc.sha.slice(0, 7),
+            author: pc.author?.login ?? pc.commit?.author?.name ?? 'GitHub',
+          }))
+        : [];
+
+      pullRequests.push({
+        number: prJson.number,
+        title: prJson.title,
+        body: prJson.body ?? '',
+        author: prJson.user?.login ?? 'GitHub',
+        labels: (prJson.labels ?? []).map((l) => l.name ?? '').filter(Boolean),
+        htmlUrl: prJson.html_url,
+        headBranch: prJson.head?.ref ?? 'feature',
+        baseBranch: prJson.base?.ref ?? params.branch,
+        commits: prCommits,
+      });
+    }
+
+    return { commits, pullRequests };
+  }
+
+  async ensureGitHubWebhook(params: {
+    userId: string;
+    fullName: string;
+    webhookUrl: string;
+    secret?: string;
+  }): Promise<{ ok: true; webhookId: string } | { ok: false; error: string }> {
+    const [owner, repo] = params.fullName.split('/');
+    if (!owner || !repo) return { ok: false, error: 'Invalid repository' };
+
+    const base = `https://api.github.com/repos/${owner}/${repo}/hooks`;
+    const listRes = await this.fetchWithTokenFallback(params.userId, `${base}?per_page=30`);
+    if (listRes.response.ok) {
+      const hooks = (await listRes.response.json()) as Array<{
+        id: number;
+        config?: { url?: string };
+      }>;
+      const existing = hooks.find((h) => h.config?.url === params.webhookUrl);
+      if (existing) {
+        return { ok: true, webhookId: String(existing.id) };
+      }
+    }
+
+    const createRes = await this.fetchWithTokenFallback(params.userId, base, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'web',
+        active: true,
+        events: ['push', 'pull_request'],
+        config: {
+          url: params.webhookUrl,
+          content_type: 'json',
+          ...(params.secret ? { secret: params.secret } : {}),
+        },
+      }),
+    });
+
+    if (!createRes.response.ok) {
+      const msg = await this.buildGitHubErrorMessage(
+        createRes.response,
+        'registering GitHub webhook',
+        owner,
+        Boolean(createRes.tokenUsed),
+      );
+      return { ok: false, error: msg };
+    }
+    const created = (await createRes.response.json()) as { id: number };
+    return { ok: true, webhookId: String(created.id) };
+  }
+
+  async removeGitHubWebhook(params: {
+    userId: string;
+    fullName: string;
+    webhookId: string;
+  }) {
+    const [owner, repo] = params.fullName.split('/');
+    if (!owner || !repo) return;
+    await this.fetchWithTokenFallback(
+      params.userId,
+      `https://api.github.com/repos/${owner}/${repo}/hooks/${params.webhookId}`,
+      { method: 'DELETE' },
+    );
   }
 }

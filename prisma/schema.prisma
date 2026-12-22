@@ -770,12 +770,15 @@ model RepositoryConnection {
   readmeSyncedAt      DateTime?
   lastSyncedAt        DateTime?
   autoReleaseOnPush   Boolean   @default(false)
-  autoReleaseBranches String[]  @default(["main", "master", "staging", "dev"])
+  autoReleaseBranches String[]  @default([])
+  autoPublishToGitHub Boolean   @default(true)
+  autoReleaseNotify   Boolean   @default(true)
+  githubWebhookId     String?
   createdAt           DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  updatedAt           DateTime  @updatedAt
 
-  projectId String?
-  project   Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   workflowRuns GitHubWorkflowRun[]
   pullRequests GitHubPullRequest[]
@@ -1118,12 +1121,10 @@ model ProjectRelease {
   deploymentUrl        String?
   plannedDate          DateTime?
   deployedAt           DateTime?
-  publishedAt          DateTime?
-  changesSnapshotAt    DateTime?
-  isChangesLocked      Boolean                   @default(false)
-  completenessWarnings Json?
-  createdAt            DateTime                  @default(now())
-  updatedAt            DateTime                  @updatedAt
+  publishedAt       DateTime?
+  changesSnapshotAt DateTime?
+  createdAt         DateTime                  @default(now())
+  updatedAt         DateTime                  @updatedAt
 
   projectId         String
   project           Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
@@ -1181,7 +1182,6 @@ model ProjectReleaseNote {
   title           String
   summary         String
   markdownContent String
-  sectionsJson    Json?
   versionNumber   Int                   @default(1)
   isApproved      Boolean               @default(false)
   approvedVersion Int?
@@ -1209,7 +1209,6 @@ model ProjectReleaseNoteVersion {
   title           String
   summary         String
   markdownContent String
-  sectionsJson    Json?
   changeSummary   String?
   createdAt       DateTime @default(now())
 

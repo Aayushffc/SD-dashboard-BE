@@ -18,13 +18,12 @@ import {
   addManualChangeSchema,
   approvalDecisionSchema,
   collectChangesSchema,
+  createReleaseFromPrSchema,
   createReleaseSchema,
   createReleaseTemplateSchema,
   generateNotesSchema,
   publishReleaseSchema,
   repoAutomationSchema,
-  rewriteNoteSchema,
-  simulatePushReleaseSchema,
   updateChangeSchema,
   updateNoteSchema,
   updateReleaseSchema,
@@ -33,12 +32,11 @@ import {
   type ApprovalDecisionDto,
   type CollectChangesDto,
   type CreateReleaseDto,
+  type CreateReleaseFromPrDto,
   type CreateReleaseTemplateDto,
   type GenerateNotesDto,
   type PublishReleaseDto,
   type RepoAutomationDto,
-  type RewriteNoteDto,
-  type SimulatePushReleaseDto,
   type UpdateChangeDto,
   type UpdateNoteDto,
   type UpdateReleaseDto,
@@ -92,22 +90,47 @@ export class ReleasesController {
     return this.releasesService.deleteTemplate(templateId);
   }
 
+  @Get('repositories/:repoId/refs')
+  getRepositoryRefs(
+    @Param('repoId') repoId: string,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.releasesService.getRepositoryRefs(user.id, repoId);
+  }
+
+  @Get('repositories/:repoId/latest-pr')
+  getLatestMergedPr(
+    @Param('repoId') repoId: string,
+    @CurrentUser() user: RequestUser,
+    @Query('branch') branch?: string,
+    @Query('prNumber') prNumber?: string,
+  ) {
+    const parsedPr = prNumber ? Number(prNumber) : undefined;
+    return this.releasesService.getLatestMergedPr(
+      user.id,
+      repoId,
+      branch,
+      parsedPr && Number.isFinite(parsedPr) ? parsedPr : undefined,
+    );
+  }
+
   @Patch('repositories/:repoId/automation')
   @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
   updateRepoAutomation(
     @Param('repoId') repoId: string,
     @Body({ schema: repoAutomationSchema }) body: RepoAutomationDto,
-  ) {
-    return this.releasesService.updateRepositoryAutomation(repoId, body);
-  }
-
-  @Post('auto-push/simulate')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
-  simulatePushAutoRelease(
-    @Body({ schema: simulatePushReleaseSchema }) body: SimulatePushReleaseDto,
     @CurrentUser() user: RequestUser,
   ) {
-    return this.releasesService.simulatePushAutoRelease(body, user.id);
+    return this.releasesService.updateRepositoryAutomation(repoId, body, user.id);
+  }
+
+  @Post('from-pr')
+  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  createFromPr(
+    @Body({ schema: createReleaseFromPrSchema }) body: CreateReleaseFromPrDto,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.releasesService.createReleaseFromPrOrBranch(body, user.id);
   }
 
   @Public()
@@ -211,28 +234,6 @@ export class ReleasesController {
     return this.releasesService.updateNote(id, noteId, body, user.id);
   }
 
-  @Post(':id/notes/:noteId/versions/:versionId/restore')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
-  restoreVersion(
-    @Param('id') id: string,
-    @Param('noteId') noteId: string,
-    @Param('versionId') versionId: string,
-    @CurrentUser() user: RequestUser,
-  ) {
-    return this.releasesService.restoreNoteVersion(id, noteId, versionId, user.id);
-  }
-
-  @Post(':id/notes/:noteId/rewrite')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
-  rewriteNote(
-    @Param('id') id: string,
-    @Param('noteId') noteId: string,
-    @Body({ schema: rewriteNoteSchema }) body: RewriteNoteDto,
-    @CurrentUser() user: RequestUser,
-  ) {
-    return this.releasesService.rewriteNoteWithAi(id, noteId, body, user.id);
-  }
-
   @Post(':id/submit-review')
   @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
   submitForReview(@Param('id') id: string, @CurrentUser() user: RequestUser) {
@@ -267,10 +268,5 @@ export class ReleasesController {
     @CurrentUser() user: RequestUser,
   ) {
     return this.releasesService.retryPublication(id, publicationId, user.id);
-  }
-
-  @Get(':id/compare/:targetId')
-  compareReleases(@Param('id') id: string, @Param('targetId') targetId: string) {
-    return this.releasesService.compareReleases(id, targetId);
   }
 }

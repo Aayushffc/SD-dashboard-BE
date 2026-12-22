@@ -7,8 +7,6 @@ import {
   azureConnectSchema,
   type AzureDiscoverDto,
   azureDiscoverSchema,
-  type AzureImportAllDto,
-  azureImportAllSchema,
 } from './dto/azure-devops.dto.js';
 import { AzureDevopsService } from './azure-devops.service.js';
 
@@ -26,21 +24,6 @@ export class AzureDevopsController {
   @HttpCode(200)
   discoverProjects(@Body({ schema: azureDiscoverSchema }) body: AzureDiscoverDto) {
     return this.azureService.discoverProjects(body);
-  }
-
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
-  @Post('import-all')
-  @HttpCode(200)
-  importAll(
-    @CurrentUser() user: RequestUser,
-    @Body({ schema: azureImportAllSchema }) body: AzureImportAllDto,
-  ) {
-    return this.azureService.startImportAllJob(user.id, body);
-  }
-
-  @Get('import-jobs/:jobId')
-  getImportJob(@Param('jobId') jobId: string) {
-    return this.azureService.getImportJobStatus(jobId);
   }
 
   @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')

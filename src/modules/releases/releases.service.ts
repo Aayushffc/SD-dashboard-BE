@@ -24,12 +24,11 @@ import type {
   ApprovalDecisionDto,
   CollectChangesDto,
   CreateReleaseDto,
+  CreateReleaseFromPrDto,
   CreateReleaseTemplateDto,
   GenerateNotesDto,
   PublishReleaseDto,
   RepoAutomationDto,
-  RewriteNoteDto,
-  SimulatePushReleaseDto,
   UpdateChangeDto,
   UpdateNoteDto,
   UpdateReleaseDto,
@@ -118,6 +117,16 @@ function extractAzureTicketIds(text: string): number[] {
   return Array.from(matches);
 }
 
+function inferEnvironmentFromBranch(branch: string, isTag = false): ProjectReleaseEnvironment {
+  if (isTag) return 'PRODUCTION';
+  const lower = branch.toLowerCase();
+  if (lower === 'main' || lower === 'master' || lower.includes('prod')) {
+    return 'PRODUCTION';
+  }
+  if (lower.includes('stag')) return 'STAGING';
+  return 'DEVELOPMENT';
+}
+
 @Injectable()
 export class ReleasesService {
   constructor(
@@ -127,10 +136,13 @@ export class ReleasesService {
     private readonly schedulerService: SchedulerService,
   ) {}
 
+  // ============================================================================
+  // Workspace & Release CRUD
+  // ============================================================================
+
   async getWorkspace(filters?: {
     projectId?: string;
     status?: string;
-    environment?: string;
     search?: string;
   }) {
     const where: Prisma.ProjectReleaseWhereInput = {
@@ -155,7 +167,7 @@ export class ReleasesService {
         : {}),
     };
 
-    const [releases, templates, projects, repositories, destinations, recentPublications] =
+    const [releases, templates, projects, repositories, destinations] =
       await Promise.all([
         this.prisma.projectRelease.findMany({
           where,
@@ -211,8 +223,12 @@ export class ReleasesService {
             fullName: true,
             defaultBranch: true,
             projectId: true,
+            project: { select: { id: true, code: true, name: true } },
             autoReleaseOnPush: true,
             autoReleaseBranches: true,
+            autoPublishToGitHub: true,
+            autoReleaseNotify: true,
+            githubWebhookId: true,
           },
         }),
         this.prisma.deliveryDestination.findMany({
@@ -222,26 +238,15 @@ export class ReleasesService {
             project: { select: { id: true, code: true, name: true } },
           },
         }),
-        this.prisma.projectReleasePublication.findMany({
-          orderBy: { createdAt: 'desc' },
-          take: 15,
-          include: {
-            release: {
-              select: {
-                id: true,
-                name: true,
-                version: true,
-                project: { select: { code: true, name: true } },
-              },
-            },
-          },
-        }),
       ]);
 
-    const allCounts = {
+    const stats = {
       total: releases.length,
       drafts: releases.filter(
-        (r) => r.status === 'DRAFT' || r.status === 'COLLECTING_CHANGES' || r.status === 'NOTES_GENERATED',
+        (r) =>
+          r.status === 'DRAFT' ||
+          r.status === 'COLLECTING_CHANGES' ||
+          r.status === 'NOTES_GENERATED',
       ).length,
       awaitingApproval: releases.filter((r) => r.status === 'UNDER_REVIEW').length,
       published: releases.filter(
@@ -254,14 +259,13 @@ export class ReleasesService {
     );
 
     return {
-      stats: allCounts,
+      stats,
       groqConfigured,
       releases,
       templates,
       projects,
       repositories,
       destinations,
-      recentPublications,
     };
   }
 
@@ -289,7 +293,7 @@ export class ReleasesService {
             editedBy: { select: { id: true, name: true } },
             versions: {
               orderBy: { versionNumber: 'desc' },
-              take: 15,
+              take: 10,
               include: {
                 createdBy: { select: { id: true, name: true } },
               },
@@ -311,7 +315,7 @@ export class ReleasesService {
         },
         activities: {
           orderBy: { createdAt: 'desc' },
-          take: 30,
+          take: 25,
           include: {
             actor: { select: { id: true, name: true } },
           },
@@ -323,8 +327,7 @@ export class ReleasesService {
       throw new NotFoundException('Release not found');
     }
 
-    const warnings = await this.computeCompletenessWarnings(release.id);
-    return { ...release, completenessWarnings: warnings };
+    return release;
   }
 
   async createRelease(dto: CreateReleaseDto, userId: string) {
@@ -388,7 +391,6 @@ export class ReleasesService {
           headRef: dto.targetTag || sourceBranch || null,
           includeGitHub: true,
           includeAzure: true,
-          forceRefresh: true,
         },
         userId,
       );
@@ -440,35 +442,6 @@ export class ReleasesService {
       userId,
     );
 
-    if (
-      dto.deploymentStatus &&
-      (dto.deploymentStatus === 'DEPLOYED' || dto.deploymentStatus === 'FAILED')
-    ) {
-      const proj = await this.prisma.project.findUnique({
-        where: { id: updated.projectId },
-        select: { name: true },
-      });
-      await this.schedulerService
-        .triggerAutomationEvent(
-          {
-            eventType:
-              dto.deploymentStatus === 'DEPLOYED'
-                ? 'DEPLOYMENT_SUCCEEDED'
-                : 'DEPLOYMENT_FAILED',
-            projectId: updated.projectId,
-            context: {
-              ProjectName: proj?.name ?? 'Project',
-              version: updated.version,
-              environment: updated.environment,
-              branch: updated.sourceBranch ?? 'main',
-              status: dto.deploymentStatus.toLowerCase(),
-            },
-          },
-          userId,
-        )
-        .catch(() => undefined);
-    }
-
     return this.getReleaseById(id);
   }
 
@@ -480,40 +453,261 @@ export class ReleasesService {
   }
 
   // ============================================================================
-  // Change Collection Engine (GitHub + Azure Boards + Manual)
+  // Manual Branch & Latest Merged PR Inspector + Release Creation
+  // ============================================================================
+
+  async getRepositoryRefs(userId: string, repoId: string) {
+    return this.githubService.getRepoBranchesAndTags(userId, repoId);
+  }
+
+  async getLatestMergedPr(
+    userId: string,
+    repoId: string,
+    branch?: string,
+    prNumber?: number,
+  ) {
+    const result = await this.githubService.getLatestMergedPrOnBranch(
+      userId,
+      repoId,
+      branch,
+      prNumber,
+    );
+
+    const ticketIds = new Set<number>();
+    if (result.latestPr) {
+      for (const tid of extractAzureTicketIds(
+        `${result.latestPr.title} ${result.latestPr.body}`,
+      )) {
+        ticketIds.add(tid);
+      }
+      for (const c of result.latestPr.commits) {
+        for (const tid of extractAzureTicketIds(c.message)) {
+          ticketIds.add(tid);
+        }
+      }
+    }
+    for (const c of result.recentCommits) {
+      for (const tid of extractAzureTicketIds(c.fullMessage)) {
+        ticketIds.add(tid);
+      }
+    }
+
+    const linkedWorkItems =
+      ticketIds.size > 0
+        ? await this.prisma.azureWorkItem.findMany({
+            where: {
+              projectId: result.projectId,
+              externalId: { in: Array.from(ticketIds) },
+            },
+            select: {
+              externalId: true,
+              title: true,
+              workItemType: true,
+              state: true,
+              assignedTo: true,
+              url: true,
+            },
+          })
+        : [];
+
+    return {
+      ...result,
+      linkedWorkItems,
+    };
+  }
+
+  async createReleaseFromPrOrBranch(dto: CreateReleaseFromPrDto, userId: string) {
+    const fetched = await this.getLatestMergedPr(
+      userId,
+      dto.repositoryId,
+      dto.branch,
+      dto.prNumber ?? undefined,
+    );
+
+    const repo = await this.prisma.repositoryConnection.findUnique({
+      where: { id: dto.repositoryId },
+      include: { project: { select: { id: true, name: true, code: true } } },
+    });
+    if (!repo) throw new NotFoundException('Repository not found');
+
+    const environment =
+      dto.environment ?? inferEnvironmentFromBranch(fetched.selectedBranch);
+
+    const pr = fetched.latestPr;
+    const shortSha = (
+      pr?.mergeCommitSha ??
+      fetched.recentCommits[0]?.sha ??
+      Date.now().toString(36)
+    ).slice(0, 7);
+
+    const defaultVersion = pr
+      ? `v${new Date().toISOString().slice(0, 10).replace(/-/g, '.')}-pr${pr.number}`
+      : `v${new Date().toISOString().slice(0, 10).replace(/-/g, '.')}-${shortSha}`;
+
+    let version = dto.version?.trim() || defaultVersion;
+    const conflict = await this.prisma.projectRelease.findUnique({
+      where: {
+        projectId_version_environment: {
+          projectId: repo.projectId,
+          version,
+          environment,
+        },
+      },
+      select: { id: true },
+    });
+    if (conflict) {
+      version = `${version}-${Date.now().toString(36).slice(-3)}`;
+    }
+
+    const releaseName =
+      dto.name?.trim() ||
+      (pr
+        ? `${repo.repo} · PR #${pr.number}: ${pr.title}`.slice(0, 130)
+        : `${repo.repo} · ${fetched.selectedBranch} (${shortSha})`);
+
+    const release = await this.prisma.projectRelease.create({
+      data: {
+        projectId: repo.projectId,
+        repositoryId: repo.id,
+        name: releaseName,
+        version,
+        releaseType: pr ? 'MINOR' : 'PATCH',
+        environment,
+        sourceBranch: fetched.selectedBranch,
+        targetTag: version,
+        commitRange: shortSha,
+        ownerId: userId,
+        status: 'COLLECTING_CHANGES',
+      },
+    });
+
+    if (pr) {
+      const prCategory = classifyChange(pr.title, pr.body, pr.labels);
+      const commitBullets = pr.commits
+        .map((c) => `- ${c.message.split('\n')[0]} (${c.sha.slice(0, 7)} by ${c.author})`)
+        .join('\n');
+      const fullDesc = `Merged PR #${pr.number} (\`${pr.headBranch}\` -> \`${pr.baseBranch}\`) by @${pr.author}\n\n${pr.body || ''}${commitBullets ? `\n\nIncluded Commits:\n${commitBullets}` : ''}`.slice(
+        0,
+        1500,
+      );
+
+      await this.prisma.projectReleaseChange.create({
+        data: {
+          releaseId: release.id,
+          sourceType: 'GITHUB_PR',
+          category: prCategory,
+          aiSuggestedCategory: prCategory,
+          visibility: inferVisibility(prCategory),
+          title: `PR #${pr.number}: ${pr.title}`.slice(0, 195),
+          description: fullDesc,
+          author: pr.author,
+          externalRef: `#${pr.number}`,
+          externalUrl: pr.htmlUrl,
+          prNumber: pr.number,
+          commitSha: pr.mergeCommitSha ?? null,
+        },
+      });
+
+      for (const c of pr.commits.slice(0, 25)) {
+        const firstLine = c.message.split('\n')[0]?.trim() || c.sha.slice(0, 7);
+        const cat = classifyChange(firstLine, c.message);
+        await this.prisma.projectReleaseChange.create({
+          data: {
+            releaseId: release.id,
+            sourceType: 'GITHUB_COMMIT',
+            category: cat,
+            aiSuggestedCategory: cat,
+            visibility: inferVisibility(cat),
+            title: firstLine.slice(0, 190),
+            description: c.message.length > firstLine.length ? c.message.slice(0, 800) : null,
+            author: c.author,
+            externalRef: c.sha.slice(0, 7),
+            externalUrl: c.htmlUrl,
+            commitSha: c.sha,
+          },
+        });
+      }
+    } else {
+      for (const c of fetched.recentCommits.slice(0, 15)) {
+        const cat = classifyChange(c.message, c.fullMessage);
+        await this.prisma.projectReleaseChange.create({
+          data: {
+            releaseId: release.id,
+            sourceType: 'GITHUB_COMMIT',
+            category: cat,
+            aiSuggestedCategory: cat,
+            visibility: inferVisibility(cat),
+            title: c.message.slice(0, 190),
+            description:
+              c.fullMessage.length > c.message.length ? c.fullMessage.slice(0, 800) : null,
+            author: c.author,
+            externalRef: c.shortSha,
+            externalUrl: c.htmlUrl,
+            commitSha: c.sha,
+          },
+        });
+      }
+    }
+
+    for (const wi of fetched.linkedWorkItems) {
+      const cat = classifyChange(wi.title, '', [], wi.workItemType);
+      await this.prisma.projectReleaseChange.create({
+        data: {
+          releaseId: release.id,
+          sourceType: 'AZURE_WORK_ITEM',
+          category: cat,
+          aiSuggestedCategory: cat,
+          visibility: inferVisibility(cat),
+          title: wi.title,
+          description: `Azure Boards ${wi.workItemType} · ${wi.state}`,
+          author: wi.assignedTo,
+          externalRef: `AB#${wi.externalId}`,
+          externalUrl: wi.url,
+          workItemId: wi.externalId,
+        },
+      });
+    }
+
+    await this.prisma.projectRelease.update({
+      where: { id: release.id },
+      data: { changesSnapshotAt: new Date() },
+    });
+
+    const changeCount =
+      (pr ? 1 + pr.commits.length : fetched.recentCommits.length) +
+      fetched.linkedWorkItems.length;
+
+    if (changeCount > 0) {
+      return this.generateNotes(
+        release.id,
+        {
+          audience: 'INTERNAL',
+          customInstructions: pr
+            ? `Summarize PR #${pr.number} (${pr.headBranch} -> ${pr.baseBranch}) merged into ${fetched.selectedBranch}.`
+            : `Summarize recent commits on ${fetched.selectedBranch}.`,
+        },
+        userId,
+      );
+    }
+
+    return this.getReleaseById(release.id);
+  }
+
+  // ============================================================================
+  // Change Collection Engine
   // ============================================================================
 
   async collectChanges(id: string, dto: CollectChangesDto, userId: string) {
     const release = await this.prisma.projectRelease.findUnique({
       where: { id },
-      include: {
-        repository: true,
-        changes: true,
-      },
+      include: { repository: true, changes: true },
     });
     if (!release) throw new NotFoundException('Release not found');
 
-    if (release.isChangesLocked && !dto.forceRefresh) {
-      throw new BadRequestException(
-        'Changes snapshot is locked because this release was approved. Pass forceRefresh=true to re-collect (this will invalidate prior approval).',
-      );
-    }
-
-    if (release.isChangesLocked && dto.forceRefresh) {
-      await this.prisma.projectReleaseNote.updateMany({
-        where: { releaseId: id },
-        data: { isApproved: false, approvedVersion: null },
-      });
-      await this.prisma.projectRelease.update({
-        where: { id },
-        data: { isChangesLocked: false, status: 'COLLECTING_CHANGES' },
-      });
-    } else {
-      await this.prisma.projectRelease.update({
-        where: { id },
-        data: { status: 'COLLECTING_CHANGES' },
-      });
-    }
+    await this.prisma.projectRelease.update({
+      where: { id },
+      data: { status: 'COLLECTING_CHANGES' },
+    });
 
     const existingPrNumbers = new Set(
       release.changes.filter((c) => c.prNumber !== null).map((c) => c.prNumber as number),
@@ -528,10 +722,9 @@ export class ReleasesService {
     const referencedTicketIds = new Set<number>();
     let addedCount = 0;
 
-    // 1. GitHub Collection (live API + synced DB PRs)
     if (dto.includeGitHub && release.repository) {
       const baseRef = dto.baseRef ?? release.previousVersion;
-      const headRef = dto.headRef ?? release.targetTag ?? release.sourceBranch;
+      const headRef = dto.headRef ?? release.sourceBranch ?? release.repository.defaultBranch;
 
       const ghData = await this.githubService.collectReleaseChangesFromGitHub({
         userId,
@@ -568,7 +761,6 @@ export class ReleasesService {
         addedCount += 1;
       }
 
-      // Add standalone commits not clearly covered by PR titles
       for (const c of ghData.commits.slice(0, 20)) {
         const firstLine = c.message.split('\n')[0]?.trim() || c.sha.slice(0, 7);
         for (const tid of extractAzureTicketIds(c.message)) {
@@ -596,38 +788,8 @@ export class ReleasesService {
         });
         addedCount += 1;
       }
-
-      // Also include synced DB PRs if GitHub API returned nothing
-      if (ghData.pullRequests.length === 0) {
-        const dbPrs = await this.prisma.gitHubPullRequest.findMany({
-          where: { repositoryId: release.repository.id, state: 'closed' },
-          orderBy: { updatedAt: 'desc' },
-          take: 25,
-        });
-        for (const pr of dbPrs) {
-          if (existingPrNumbers.has(pr.prNumber)) continue;
-          existingPrNumbers.add(pr.prNumber);
-          const suggested = classifyChange(pr.title);
-          await this.prisma.projectReleaseChange.create({
-            data: {
-              releaseId: id,
-              sourceType: 'GITHUB_PR',
-              category: suggested,
-              aiSuggestedCategory: suggested,
-              visibility: inferVisibility(suggested),
-              title: pr.title,
-              author: pr.author,
-              externalRef: `#${pr.prNumber}`,
-              externalUrl: pr.htmlUrl,
-              prNumber: pr.prNumber,
-            },
-          });
-          addedCount += 1;
-        }
-      }
     }
 
-    // 2. Azure DevOps Work Items Collection
     if (dto.includeAzure) {
       const workItems = await this.prisma.azureWorkItem.findMany({
         where: {
@@ -644,7 +806,7 @@ export class ReleasesService {
               }),
         },
         orderBy: { updatedAt: 'desc' },
-        take: 30,
+        take: 25,
       });
 
       for (const wi of workItems) {
@@ -664,27 +826,24 @@ export class ReleasesService {
             externalRef: `AB#${wi.externalId}`,
             externalUrl: wi.url,
             workItemId: wi.externalId,
-            rawMetadata: { state: wi.state, workItemType: wi.workItemType, priority: wi.priority },
           },
         });
         addedCount += 1;
       }
     }
 
-    const warnings = await this.computeCompletenessWarnings(id);
     await this.prisma.projectRelease.update({
       where: { id },
       data: {
         changesSnapshotAt: new Date(),
         status: release.status === 'DRAFT' ? 'COLLECTING_CHANGES' : release.status,
-        completenessWarnings: warnings as Prisma.InputJsonValue,
       },
     });
 
     await this.logReleaseActivity(
       id,
       'CHANGES_COLLECTED',
-      `Collected ${addedCount} new change(s) from GitHub & Azure Boards.`,
+      `Collected ${addedCount} change(s) from GitHub & Azure Boards.`,
       userId,
     );
 
@@ -695,7 +854,7 @@ export class ReleasesService {
     const release = await this.prisma.projectRelease.findUnique({ where: { id: releaseId } });
     if (!release) throw new NotFoundException('Release not found');
 
-    const change = await this.prisma.projectReleaseChange.create({
+    await this.prisma.projectReleaseChange.create({
       data: {
         releaseId,
         sourceType: 'MANUAL',
@@ -711,20 +870,20 @@ export class ReleasesService {
     await this.logReleaseActivity(
       releaseId,
       'MANUAL_CHANGE_ADDED',
-      `Added manual ${dto.category} entry: ${dto.title}`,
+      `Added manual change: ${dto.title}`,
       userId,
     );
 
-    return change;
+    return this.getReleaseById(releaseId);
   }
 
   async updateChange(releaseId: string, changeId: string, dto: UpdateChangeDto) {
     const existing = await this.prisma.projectReleaseChange.findFirst({
       where: { id: changeId, releaseId },
     });
-    if (!existing) throw new NotFoundException('Release change not found');
+    if (!existing) throw new NotFoundException('Change entry not found');
 
-    return this.prisma.projectReleaseChange.update({
+    await this.prisma.projectReleaseChange.update({
       where: { id: changeId },
       data: {
         ...(dto.title !== undefined ? { title: dto.title } : {}),
@@ -734,19 +893,21 @@ export class ReleasesService {
         ...(dto.isExcluded !== undefined ? { isExcluded: dto.isExcluded } : {}),
       },
     });
+
+    return this.getReleaseById(releaseId);
   }
 
   async deleteChange(releaseId: string, changeId: string) {
     const existing = await this.prisma.projectReleaseChange.findFirst({
       where: { id: changeId, releaseId },
     });
-    if (!existing) throw new NotFoundException('Release change not found');
+    if (!existing) throw new NotFoundException('Change entry not found');
     await this.prisma.projectReleaseChange.delete({ where: { id: changeId } });
-    return { deleted: true, id: changeId };
+    return this.getReleaseById(releaseId);
   }
 
   // ============================================================================
-  // AI Release Notes Generation & Versioned Editor
+  // AI Release Notes Generation & Editing
   // ============================================================================
 
   async generateNotes(releaseId: string, dto: GenerateNotesDto, userId: string) {
@@ -769,7 +930,7 @@ export class ReleasesService {
 
     if (eligibleChanges.length === 0) {
       throw new BadRequestException(
-        'No eligible changes found for this audience. Collect changes or add manual entries first.',
+        'No eligible changes found. Fetch merged PRs/commits or add a manual change first.',
       );
     }
 
@@ -777,11 +938,7 @@ export class ReleasesService {
       ? await this.prisma.releaseTemplate.findUnique({ where: { id: dto.templateId } })
       : await this.prisma.releaseTemplate.findFirst({
           where: {
-            OR: [
-              { defaultAudience: dto.audience },
-              { releaseType: release.releaseType },
-              { isSystem: true },
-            ],
+            OR: [{ defaultAudience: dto.audience }, { isSystem: true }],
           },
           orderBy: { isSystem: 'asc' },
         });
@@ -794,10 +951,6 @@ export class ReleasesService {
     let generatedTitle = `${release.project.name} ${release.version}`;
     let generatedSummary = `Release ${release.version} (${release.environment}) includes ${eligibleChanges.length} documented change(s).`;
     let generatedMarkdown = '';
-    let generatedSections: Array<{
-      category: string;
-      entries: Array<{ text: string; refs: string[] }>;
-    }> = [];
 
     if (groqKey) {
       try {
@@ -823,9 +976,8 @@ export class ReleasesService {
         generatedTitle = aiPayload.title || generatedTitle;
         generatedSummary = aiPayload.summary || generatedSummary;
         generatedMarkdown = aiPayload.markdownContent || '';
-        generatedSections = aiPayload.sections ?? [];
       } catch {
-        // Fall through to deterministic generator cleanly
+        // Fallback to clean structured Markdown below
       }
     }
 
@@ -844,16 +996,10 @@ export class ReleasesService {
       ];
       for (const [cat, items] of grouped.entries()) {
         sectionBlocks.push('', `## ${CATEGORY_LABELS[cat]}`);
-        const entries: Array<{ text: string; refs: string[] }> = [];
         for (const item of items) {
           const refLabel = item.externalRef ? ` (${item.externalRef})` : '';
           sectionBlocks.push(`- ${item.title}${refLabel}`);
-          entries.push({
-            text: item.title,
-            refs: item.externalRef ? [item.externalRef] : [],
-          });
         }
-        generatedSections.push({ category: CATEGORY_LABELS[cat], entries });
       }
       generatedMarkdown = sectionBlocks.join('\n');
     }
@@ -883,7 +1029,6 @@ export class ReleasesService {
         title: generatedTitle,
         summary: generatedSummary,
         markdownContent: generatedMarkdown,
-        sectionsJson: generatedSections as Prisma.InputJsonValue,
         versionNumber: nextVersionNumber,
         visibility,
         isApproved: false,
@@ -899,7 +1044,6 @@ export class ReleasesService {
         title: generatedTitle,
         summary: generatedSummary,
         markdownContent: generatedMarkdown,
-        sectionsJson: generatedSections as Prisma.InputJsonValue,
         versionNumber: 1,
         templateId: template?.id ?? null,
         lastGeneratedAt: new Date(),
@@ -914,7 +1058,6 @@ export class ReleasesService {
         title: note.title,
         summary: note.summary,
         markdownContent: note.markdownContent,
-        sectionsJson: generatedSections as Prisma.InputJsonValue,
         changeSummary: groqKey
           ? `AI generated (${dto.audience})`
           : `Generated from ${eligibleChanges.length} change(s)`,
@@ -970,131 +1113,19 @@ export class ReleasesService {
         title: updated.title,
         summary: updated.summary,
         markdownContent: updated.markdownContent,
-        changeSummary: dto.changeSummary || 'Manual edit in Release Notes Editor',
+        changeSummary: dto.changeSummary || 'Edited in Release Notes workspace',
         createdById: userId,
       },
     });
 
-    if (existing.isApproved) {
-      await this.prisma.projectRelease.update({
-        where: { id: releaseId },
-        data: { status: 'UNDER_REVIEW', isChangesLocked: false },
-      });
-    }
-
     await this.logReleaseActivity(
       releaseId,
       'NOTE_EDITED',
-      `Saved ${updated.audience} note revision v${nextVersion}${existing.isApproved ? ' (approval reset — re-approval required)' : ''}.`,
+      `Saved ${updated.audience} note revision v${nextVersion}.`,
       userId,
     );
 
     return this.getReleaseById(releaseId);
-  }
-
-  async restoreNoteVersion(
-    releaseId: string,
-    noteId: string,
-    versionId: string,
-    userId: string,
-  ) {
-    const version = await this.prisma.projectReleaseNoteVersion.findFirst({
-      where: { id: versionId, noteId },
-    });
-    if (!version) throw new NotFoundException('Note version not found');
-
-    return this.updateNote(
-      releaseId,
-      noteId,
-      {
-        title: version.title,
-        summary: version.summary,
-        markdownContent: version.markdownContent,
-        changeSummary: `Restored from v${version.versionNumber}`,
-      },
-      userId,
-    );
-  }
-
-  async rewriteNoteWithAi(
-    releaseId: string,
-    noteId: string,
-    dto: RewriteNoteDto,
-    userId: string,
-  ) {
-    const note = await this.prisma.projectReleaseNote.findFirst({
-      where: { id: noteId, releaseId },
-    });
-    if (!note) throw new NotFoundException('Release note not found');
-
-    const groqKey = this.configService.get<string>('integrations.groqApiKey')?.trim();
-    const groqModel =
-      this.configService.get<string>('integrations.groqModel')?.trim() ||
-      'openai/gpt-oss-120b';
-    if (!groqKey) {
-      throw new BadRequestException('GROQ_API_KEY is not configured on the backend.');
-    }
-
-    const modeInstructions: Record<RewriteNoteDto['mode'], string> = {
-      make_technical:
-        'Rewrite for software engineers with precise technical terminology while preserving all factual references.',
-      make_user_friendly:
-        'Rewrite in clear, customer-friendly language focusing on user benefits without internal implementation jargon.',
-      shorten: 'Make the release notes tighter and more concise while keeping key facts.',
-      expand: 'Elaborate clearly on impact and context for each entry without inventing facts.',
-      executive_summary:
-        'Convert into a crisp executive leadership summary emphasizing business value, risks, and outcomes.',
-    };
-
-    const targetContent = dto.selectedText?.trim() || note.markdownContent;
-
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${groqKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: groqModel,
-        temperature: 0.2,
-        messages: [
-          {
-            role: 'system',
-            content:
-              'You edit release notes faithfully. Never invent features, tickets, or metrics. Return ONLY the rewritten Markdown.',
-          },
-          {
-            role: 'user',
-            content: `${modeInstructions[dto.mode]}\n\n---\n${targetContent}`,
-          },
-        ],
-      }),
-    });
-
-    if (!res.ok) {
-      throw new BadRequestException(`Groq AI rewrite failed (${res.status})`);
-    }
-    const json = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const rewritten = json.choices?.[0]?.message?.content?.trim();
-    if (!rewritten) {
-      throw new BadRequestException('AI returned empty content.');
-    }
-
-    const updatedMarkdown = dto.selectedText?.trim()
-      ? note.markdownContent.replace(dto.selectedText.trim(), rewritten)
-      : rewritten;
-
-    return this.updateNote(
-      releaseId,
-      noteId,
-      {
-        markdownContent: updatedMarkdown,
-        changeSummary: `AI rewrite (${dto.mode})`,
-      },
-      userId,
-    );
   }
 
   // ============================================================================
@@ -1108,16 +1139,12 @@ export class ReleasesService {
     });
     if (!release) throw new NotFoundException('Release not found');
     if (release.notes.length === 0) {
-      throw new BadRequestException('Generate or write release notes before submitting for review.');
+      throw new BadRequestException('Generate release notes before submitting for review.');
     }
 
-    const warnings = await this.computeCompletenessWarnings(releaseId);
     await this.prisma.projectRelease.update({
       where: { id: releaseId },
-      data: {
-        status: 'UNDER_REVIEW',
-        completenessWarnings: warnings as Prisma.InputJsonValue,
-      },
+      data: { status: 'UNDER_REVIEW' },
     });
 
     await this.prisma.projectReleaseApproval.create({
@@ -1126,14 +1153,14 @@ export class ReleasesService {
         noteId: release.notes[0].id,
         noteVersion: release.notes[0].versionNumber,
         decision: 'PENDING',
-        comment: 'Submitted for team & manager review.',
+        comment: 'Submitted for review.',
       },
     });
 
     await this.logReleaseActivity(
       releaseId,
       'SUBMITTED_FOR_REVIEW',
-      'Submitted release notes for review & approval.',
+      'Submitted release notes for review.',
       userId,
     );
 
@@ -1169,22 +1196,16 @@ export class ReleasesService {
     if (dto.decision === 'APPROVED') {
       await this.prisma.projectReleaseNote.update({
         where: { id: targetNote.id },
-        data: {
-          isApproved: true,
-          approvedVersion: targetNote.versionNumber,
-        },
+        data: { isApproved: true, approvedVersion: targetNote.versionNumber },
       });
       await this.prisma.projectRelease.update({
         where: { id: releaseId },
-        data: {
-          status: 'APPROVED',
-          isChangesLocked: true,
-        },
+        data: { status: 'APPROVED' },
       });
       await this.logReleaseActivity(
         releaseId,
         'RELEASE_APPROVED',
-        `Approved ${targetNote.audience} release notes (v${targetNote.versionNumber}). Changes snapshot locked.`,
+        `Approved ${targetNote.audience} release notes (v${targetNote.versionNumber}).`,
         userId,
       );
     } else {
@@ -1194,15 +1215,12 @@ export class ReleasesService {
       });
       await this.prisma.projectRelease.update({
         where: { id: releaseId },
-        data: {
-          status: 'NOTES_GENERATED',
-          isChangesLocked: false,
-        },
+        data: { status: 'NOTES_GENERATED' },
       });
       await this.logReleaseActivity(
         releaseId,
         `RELEASE_${dto.decision}`,
-        `${dto.decision.replace(/_/g, ' ')}: ${dto.comment || 'Review feedback logged.'}`,
+        `${dto.decision.replace(/_/g, ' ')}: ${dto.comment || 'Feedback logged.'}`,
         userId,
       );
     }
@@ -1211,7 +1229,7 @@ export class ReleasesService {
   }
 
   // ============================================================================
-  // Multi-Destination Publishing (GitHub + Shared Scheduler Engine + Changelog)
+  // Multi-Destination Publishing (GitHub + Project Channels + Changelog)
   // ============================================================================
 
   async publishRelease(releaseId: string, dto: PublishReleaseDto, userId: string) {
@@ -1228,7 +1246,7 @@ export class ReleasesService {
     const note =
       release.notes.find((n) => n.audience === dto.audience) ?? release.notes[0];
     if (!note) {
-      throw new BadRequestException('Generate or create release notes before publishing.');
+      throw new BadRequestException('Generate release notes before publishing.');
     }
 
     if (
@@ -1237,33 +1255,10 @@ export class ReleasesService {
       dto.destinationIds.length === 0
     ) {
       throw new BadRequestException(
-        'Select at least one publishing destination (Changelog, GitHub Release, or Email/Teams).',
+        'Select at least one destination (Changelog, GitHub Releases, or a Project Channel).',
       );
     }
 
-    // 1. Scheduled future publication (delegated to SchedulerService)
-    if (dto.scheduledFor && dto.destinationIds.length > 0) {
-      await this.schedulerService.createSchedule(
-        {
-          title: `Release Announcement: ${release.project.name} ${release.version}`,
-          contentType: 'RELEASE_NOTES',
-          subject: `[${release.environment}] ${release.project.name} ${release.version} Released`,
-          body: note.markdownContent,
-          projectId: release.projectId,
-          destinationIds: dto.destinationIds,
-          frequency: 'ONCE',
-          status: 'ACTIVE',
-          timezone: dto.timezone,
-          runAt: dto.scheduledFor,
-          weekdays: [],
-          requireApproval: !note.isApproved,
-          sendNow: false,
-        },
-        userId,
-      );
-    }
-
-    // 2. Internal Changelog Publication
     if (dto.publishToChangelog) {
       const key = `${releaseId}:${note.id}:v${note.versionNumber}:INTERNAL_CHANGELOG`;
       await this.upsertPublicationAndMark(
@@ -1276,17 +1271,13 @@ export class ReleasesService {
           idempotencyKey: key,
           publishedById: userId,
         },
-        {
-          ok: true,
-          message: 'Published to searchable Engineering Changelog.',
-        },
+        { ok: true, message: 'Published to Engineering Changelog.' },
       );
     }
 
-    // 3. GitHub Release Adapter
     if (dto.publishToGitHub) {
+      const key = `${releaseId}:${note.id}:v${note.versionNumber}:GITHUB_RELEASE`;
       if (!release.repository) {
-        const key = `${releaseId}:${note.id}:v${note.versionNumber}:GITHUB_RELEASE`;
         await this.upsertPublicationAndMark(
           {
             releaseId,
@@ -1308,11 +1299,13 @@ export class ReleasesService {
           },
           orderBy: { createdAt: 'desc' },
         });
-        const key = `${releaseId}:${note.id}:v${note.versionNumber}:GITHUB_RELEASE`;
+        const tagName =
+          release.targetTag ||
+          (release.version.startsWith('v') ? release.version : `v${release.version}`);
         const ghResult = await this.githubService.publishReleaseToGitHub({
           userId,
           fullName: release.repository.fullName,
-          tagName: release.targetTag || (release.version.startsWith('v') ? release.version : `v${release.version}`),
+          tagName,
           name: `${release.name} (${release.version})`,
           body: note.markdownContent,
           targetCommitish: release.sourceBranch || release.repository.defaultBranch,
@@ -1342,8 +1335,7 @@ export class ReleasesService {
       }
     }
 
-    // 4. Shared Delivery Engine (Email, Microsoft Teams, Dashboard)
-    if (!dto.scheduledFor && dto.destinationIds.length > 0) {
+    if (dto.destinationIds.length > 0) {
       const destinations = await this.prisma.deliveryDestination.findMany({
         where: { id: { in: dto.destinationIds }, isActive: true },
       });
@@ -1391,7 +1383,7 @@ export class ReleasesService {
             succeeded
               ? {
                   ok: true,
-                  message: attempt?.providerResponse || 'Dispatched via Scheduler engine',
+                  message: attempt?.providerResponse || 'Delivered to channel',
                 }
               : {
                   ok: false,
@@ -1498,72 +1490,8 @@ export class ReleasesService {
   }
 
   // ============================================================================
-  // Comparison & Searchable Changelog
+  // Changelog & Templates
   // ============================================================================
-
-  async compareReleases(baseId: string, targetId: string) {
-    const [base, target] = await Promise.all([
-      this.prisma.projectRelease.findUnique({
-        where: { id: baseId },
-        include: {
-          project: { select: { name: true, code: true } },
-          changes: { where: { isExcluded: false } },
-        },
-      }),
-      this.prisma.projectRelease.findUnique({
-        where: { id: targetId },
-        include: {
-          project: { select: { name: true, code: true } },
-          changes: { where: { isExcluded: false } },
-        },
-      }),
-    ]);
-
-    if (!base || !target) throw new NotFoundException('One or both releases not found');
-
-    const keyFor = (c: { sourceType: string; externalRef: string | null; title: string }) =>
-      `${c.sourceType}:${c.externalRef || c.title.toLowerCase()}`;
-
-    const baseKeys = new Set(base.changes.map(keyFor));
-    const targetKeys = new Set(target.changes.map(keyFor));
-
-    const added = target.changes.filter((c) => !baseKeys.has(keyFor(c)));
-    const removed = base.changes.filter((c) => !targetKeys.has(keyFor(c)));
-    const shared = target.changes.filter((c) => baseKeys.has(keyFor(c)));
-
-    const categorySummary: Record<string, number> = {};
-    for (const c of added) {
-      const label = CATEGORY_LABELS[c.category];
-      categorySummary[label] = (categorySummary[label] ?? 0) + 1;
-    }
-
-    return {
-      base: {
-        id: base.id,
-        name: base.name,
-        version: base.version,
-        environment: base.environment,
-        project: base.project,
-        changeCount: base.changes.length,
-      },
-      target: {
-        id: target.id,
-        name: target.name,
-        version: target.version,
-        environment: target.environment,
-        project: target.project,
-        changeCount: target.changes.length,
-      },
-      summary: {
-        addedCount: added.length,
-        removedCount: removed.length,
-        sharedCount: shared.length,
-        byCategory: categorySummary,
-      },
-      added,
-      removed,
-    };
-  }
 
   async searchChangelog(filters: {
     query?: string;
@@ -1571,14 +1499,14 @@ export class ReleasesService {
     environment?: string;
   }) {
     const q = filters.query?.trim();
-    const releases = await this.prisma.projectRelease.findMany({
+    return this.prisma.projectRelease.findMany({
       where: {
         status: { in: ['PUBLISHED', 'PARTIALLY_PUBLISHED', 'APPROVED'] },
         ...(filters.projectId && filters.projectId !== 'ALL'
           ? { projectId: filters.projectId }
           : {}),
         ...(filters.environment && filters.environment !== 'ALL'
-          ? { environment: filters.environment as never }
+          ? { environment: filters.environment as ProjectReleaseEnvironment }
           : {}),
         ...(q
           ? {
@@ -1595,16 +1523,6 @@ export class ReleasesService {
                     },
                   },
                 },
-                {
-                  changes: {
-                    some: {
-                      OR: [
-                        { title: { contains: q, mode: 'insensitive' } },
-                        { externalRef: { contains: q, mode: 'insensitive' } },
-                      ],
-                    },
-                  },
-                },
               ],
             }
           : {}),
@@ -1613,23 +1531,11 @@ export class ReleasesService {
       take: 40,
       include: {
         project: { select: { id: true, code: true, name: true } },
-        notes: {
-          orderBy: { updatedAt: 'desc' },
-          take: 1,
-        },
-        changes: {
-          where: { isExcluded: false },
-          take: 12,
-        },
+        notes: { orderBy: { updatedAt: 'desc' }, take: 1 },
+        changes: { where: { isExcluded: false }, take: 10 },
       },
     });
-
-    return releases;
   }
-
-  // ============================================================================
-  // Release Templates CRUD
-  // ============================================================================
 
   async createTemplate(dto: CreateReleaseTemplateDto, userId: string) {
     let slug = slugify(dto.name);
@@ -1681,47 +1587,79 @@ export class ReleasesService {
   }
 
   // ============================================================================
-  // GitHub Push / Merge Auto-Release & Chat Delivery
+  // Webhook-Only GitHub Auto-Release Configuration & Handler
   // ============================================================================
 
-  async updateRepositoryAutomation(repoId: string, dto: RepoAutomationDto) {
+  async updateRepositoryAutomation(
+    repoId: string,
+    dto: RepoAutomationDto,
+    userId: string,
+  ) {
     const repo = await this.prisma.repositoryConnection.findUnique({ where: { id: repoId } });
     if (!repo) throw new NotFoundException('Repository not found');
-    return this.prisma.repositoryConnection.update({
+
+    const branches =
+      dto.autoReleaseBranches.length > 0
+        ? dto.autoReleaseBranches
+        : dto.autoReleaseOnPush
+          ? [repo.defaultBranch]
+          : [];
+
+    let webhookId = repo.githubWebhookId;
+    let webhookNotice: string | null = null;
+
+    const renderUrl = process.env.RENDER_EXTERNAL_URL?.trim();
+    const publicBase =
+      renderUrl && !renderUrl.includes('localhost') ? renderUrl.replace(/\/+$/, '') : null;
+
+    if (dto.autoReleaseOnPush && publicBase && !webhookId) {
+      const hookRes = await this.githubService.ensureGitHubWebhook({
+        userId,
+        fullName: repo.fullName,
+        webhookUrl: `${publicBase}/api/releases/webhooks/github`,
+        secret: this.configService.get<string>('integrations.githubWebhookSecret') || undefined,
+      });
+      if (hookRes.ok) {
+        webhookId = hookRes.webhookId;
+        webhookNotice = 'Live GitHub webhook registered on repository.';
+      } else {
+        webhookNotice = `Auto-release enabled. Add GitHub webhook manually (${publicBase}/api/releases/webhooks/github): ${hookRes.error}`;
+      }
+    } else if (dto.autoReleaseOnPush && !publicBase) {
+      webhookNotice =
+        'Webhook endpoint ready at POST /api/releases/webhooks/github (register your public backend URL in GitHub repo Webhooks).';
+    } else if (!dto.autoReleaseOnPush && webhookId) {
+      await this.githubService
+        .removeGitHubWebhook({ userId, fullName: repo.fullName, webhookId })
+        .catch(() => undefined);
+      webhookId = null;
+    }
+
+    const updated = await this.prisma.repositoryConnection.update({
       where: { id: repoId },
       data: {
         autoReleaseOnPush: dto.autoReleaseOnPush,
-        autoReleaseBranches: dto.autoReleaseBranches,
+        autoReleaseBranches: branches,
+        ...(dto.autoPublishToGitHub !== undefined
+          ? { autoPublishToGitHub: dto.autoPublishToGitHub }
+          : {}),
+        ...(dto.autoReleaseNotify !== undefined
+          ? { autoReleaseNotify: dto.autoReleaseNotify }
+          : {}),
+        githubWebhookId: webhookId,
       },
       select: {
         id: true,
         fullName: true,
         autoReleaseOnPush: true,
         autoReleaseBranches: true,
+        autoPublishToGitHub: true,
+        autoReleaseNotify: true,
+        githubWebhookId: true,
       },
     });
-  }
 
-  async simulatePushAutoRelease(dto: SimulatePushReleaseDto, userId: string) {
-    const repo = await this.prisma.repositoryConnection.findUnique({
-      where: { id: dto.repositoryId },
-      include: { project: true },
-    });
-    if (!repo) throw new NotFoundException('Repository not found');
-    const shortSha = (dto.commitSha?.trim() || Date.now().toString(36)).slice(0, 7);
-    return this.runPushAutoRelease({
-      repositoryId: repo.id,
-      branch: dto.branch,
-      commits: [
-        {
-          sha: dto.commitSha?.trim() || shortSha,
-          message: dto.commitMessage,
-          author: dto.author?.trim() || 'Engineering Team',
-          url: repo.url,
-        },
-      ],
-      actorId: userId,
-    });
+    return { ...updated, webhookNotice };
   }
 
   async handleGitHubWebhook(params: {
@@ -1758,47 +1696,11 @@ export class ReleasesService {
       return { ignored: true, reason: `Repository ${fullName} not connected` };
     }
     if (!repo.autoReleaseOnPush) {
-      return { ignored: true, reason: `Auto-release on push disabled for ${fullName}` };
+      return { ignored: true, reason: `Webhook auto-release disabled for ${fullName}` };
     }
 
-    if (params.event === 'push') {
-      const ref = typeof params.payload.ref === 'string' ? params.payload.ref : '';
-      const isTag = ref.startsWith('refs/tags/');
-      const branch = ref.replace(/^refs\/(heads|tags)\//, '');
-      if (
-        !isTag &&
-        repo.autoReleaseBranches.length > 0 &&
-        !repo.autoReleaseBranches.includes(branch)
-      ) {
-        return { ignored: true, reason: `Branch ${branch} not in autoReleaseBranches` };
-      }
-
-      const rawCommits = Array.isArray(params.payload.commits)
-        ? (params.payload.commits as Array<{
-            id?: string;
-            message?: string;
-            url?: string;
-            author?: { name?: string; username?: string };
-          }>)
-        : [];
-      const afterSha = typeof params.payload.after === 'string' ? params.payload.after : '';
-      const commits = rawCommits.map((c) => ({
-        sha: (c.id ?? afterSha).slice(0, 12),
-        message: c.message ?? 'Repository push',
-        author: c.author?.username ?? c.author?.name ?? 'GitHub',
-        url: c.url ?? repo.url,
-      }));
-      if (commits.length === 0) {
-        return { ignored: true, reason: 'No commits in push event' };
-      }
-
-      return this.runPushAutoRelease({
-        repositoryId: repo.id,
-        branch,
-        tagName: isTag ? branch : undefined,
-        commits,
-      });
-    }
+    const watchedBranches =
+      repo.autoReleaseBranches.length > 0 ? repo.autoReleaseBranches : [repo.defaultBranch];
 
     if (params.event === 'pull_request') {
       const action = typeof params.payload.action === 'string' ? params.payload.action : '';
@@ -1810,44 +1712,89 @@ export class ReleasesService {
             body?: string;
             html_url?: string;
             merge_commit_sha?: string;
+            head?: { ref?: string };
             base?: { ref?: string };
             user?: { login?: string };
           }
         | undefined;
+
       if (action !== 'closed' || !pr?.merged) {
-        return { ignored: true, reason: 'PR not merged' };
+        return { ignored: true, reason: 'PR event ignored (not merged)' };
       }
+
       const branch = pr.base?.ref ?? repo.defaultBranch;
-      return this.runPushAutoRelease({
+      if (!watchedBranches.includes(branch)) {
+        return { ignored: true, reason: `Target branch ${branch} not watched` };
+      }
+
+      return this.runWebhookAutoRelease({
         repositoryId: repo.id,
         branch,
+        afterSha: pr.merge_commit_sha ?? undefined,
+        prNumber: pr.number,
         commits: [
           {
             sha: pr.merge_commit_sha ?? `pr-${pr.number ?? Date.now()}`,
-            message: `PR #${pr.number ?? ''}: ${pr.title ?? 'Merged Pull Request'}${pr.body ? `\n${pr.body}` : ''}`,
+            message: `Merged PR #${pr.number ?? ''} (${pr.head?.ref ?? 'branch'} -> ${branch}): ${pr.title ?? 'Pull Request'}${pr.body ? `\n${pr.body}` : ''}`,
             author: pr.user?.login ?? 'GitHub',
             url: pr.html_url ?? repo.url,
-            prNumber: pr.number,
           },
         ],
+      });
+    }
+
+    if (params.event === 'push') {
+      if (params.payload.deleted === true) {
+        return { ignored: true, reason: 'Branch/tag deletion ignored' };
+      }
+      const ref = typeof params.payload.ref === 'string' ? params.payload.ref : '';
+      const isTag = ref.startsWith('refs/tags/');
+      const branch = ref.replace(/^refs\/(heads|tags)\//, '');
+      if (!isTag && !watchedBranches.includes(branch)) {
+        return { ignored: true, reason: `Branch ${branch} not in watched branches` };
+      }
+
+      const rawCommits = Array.isArray(params.payload.commits)
+        ? (params.payload.commits as Array<{
+            id?: string;
+            message?: string;
+            url?: string;
+            author?: { name?: string; username?: string };
+          }>)
+        : [];
+      const beforeSha = typeof params.payload.before === 'string' ? params.payload.before : null;
+      const afterSha = typeof params.payload.after === 'string' ? params.payload.after : '';
+      const commits = rawCommits.map((c) => ({
+        sha: (c.id ?? afterSha).slice(0, 12),
+        message: c.message ?? 'Repository push',
+        author: c.author?.username ?? c.author?.name ?? 'GitHub',
+        url: c.url ?? repo.url,
+      }));
+      if (commits.length === 0) {
+        return { ignored: true, reason: 'No commits in push payload' };
+      }
+
+      return this.runWebhookAutoRelease({
+        repositoryId: repo.id,
+        branch,
+        beforeSha,
+        afterSha,
+        tagName: isTag ? branch : undefined,
+        commits,
       });
     }
 
     return { ignored: true, reason: `Unsupported event ${params.event}` };
   }
 
-  private async runPushAutoRelease(params: {
+  private async runWebhookAutoRelease(params: {
     repositoryId: string;
     branch: string;
+    beforeSha?: string | null;
+    afterSha?: string | null;
     tagName?: string;
-    commits: Array<{
-      sha: string;
-      message: string;
-      author: string;
-      url?: string;
-      prNumber?: number;
-    }>;
-    actorId?: string;
+    prNumber?: number;
+    commits: Array<{ sha: string; message: string; author: string; url?: string }>;
   }) {
     const repo = await this.prisma.repositoryConnection.findUnique({
       where: { id: params.repositoryId },
@@ -1855,125 +1802,250 @@ export class ReleasesService {
     });
     if (!repo) throw new NotFoundException('Repository not found');
 
-    let projectId = repo.projectId;
-    if (!projectId) {
-      const fallbackProj = await this.prisma.project.findFirst({ orderBy: { createdAt: 'asc' } });
-      if (!fallbackProj) {
-        throw new BadRequestException('Link this repository to a Project before auto-releasing.');
-      }
-      projectId = fallbackProj.id;
+    const headSha = (params.afterSha || params.commits[0]?.sha || Date.now().toString(36)).slice(
+      0,
+      7,
+    );
+
+    // Deduplicate GitHub sending both `pull_request` (merged) and `push` for the same merge commit SHA
+    const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000);
+    const existingRecent = await this.prisma.projectRelease.findFirst({
+      where: {
+        repositoryId: repo.id,
+        commitRange: headSha,
+        createdAt: { gte: tenMinutesAgo },
+      },
+      select: { id: true, version: true },
+    });
+    if (existingRecent) {
+      return {
+        ignored: true,
+        reason: `Release ${existingRecent.version} already created for commit ${headSha}`,
+        releaseId: existingRecent.id,
+      };
     }
 
-    let actorId = params.actorId;
-    if (!actorId) {
-      const admin = await this.prisma.user.findFirst({
-        where: { isActive: true },
-        orderBy: { createdAt: 'asc' },
-      });
-      actorId = admin?.id;
-    }
-    if (!actorId) {
+    const admin = await this.prisma.user.findFirst({
+      where: { isActive: true },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (!admin) {
       throw new BadRequestException('No active user available to attribute release.');
     }
 
-    const lowerBranch = params.branch.toLowerCase();
-    const environment: ProjectReleaseEnvironment = params.tagName
-      ? 'PRODUCTION'
-      : lowerBranch === 'main' || lowerBranch === 'master' || lowerBranch.includes('prod')
-        ? 'PRODUCTION'
-        : lowerBranch.includes('stag')
-          ? 'STAGING'
-          : 'DEVELOPMENT';
-
-    const headSha = (params.commits[0]?.sha || Date.now().toString(36)).slice(0, 7);
+    const environment = inferEnvironmentFromBranch(params.branch, Boolean(params.tagName));
     const version =
       params.tagName ||
-      `${environment.slice(0, 3).toLowerCase()}-${new Date().toISOString().slice(0, 10)}-${headSha}`;
+      `v${new Date().toISOString().slice(0, 10).replace(/-/g, '.')}-${environment.slice(0, 3).toLowerCase()}-${headSha}`;
 
     const release = await this.prisma.projectRelease.create({
       data: {
-        projectId,
+        projectId: repo.projectId,
         repositoryId: repo.id,
-        name: `${repo.repo} (${params.tagName || params.branch})`,
+        name: `${repo.repo} · ${params.tagName || params.branch} (${headSha})`,
         version,
         releaseType: params.tagName ? 'MINOR' : 'INTERNAL',
         environment,
         sourceBranch: params.branch,
-        targetTag: params.tagName ?? null,
-        ownerId: actorId,
+        targetTag: params.tagName ?? version,
+        commitRange: headSha,
+        ownerId: admin.id,
         status: 'COLLECTING_CHANGES',
       },
     });
 
-    for (const c of params.commits) {
-      const firstLine = c.message.split('\n')[0]?.trim() || c.sha;
-      const category = classifyChange(firstLine, c.message);
-      await this.prisma.projectReleaseChange.create({
-        data: {
-          releaseId: release.id,
-          sourceType: c.prNumber ? 'GITHUB_PR' : 'GITHUB_COMMIT',
-          category,
-          aiSuggestedCategory: category,
-          visibility: inferVisibility(category),
-          title: firstLine.slice(0, 190),
-          description: c.message.length > firstLine.length ? c.message.slice(0, 900) : null,
-          author: c.author,
-          externalRef: c.prNumber ? `#${c.prNumber}` : c.sha.slice(0, 7),
-          externalUrl: c.url ?? repo.url,
-          commitSha: c.sha,
-          prNumber: c.prNumber ?? null,
+    const referencedTicketIds = new Set<number>();
+
+    if (params.prNumber) {
+      const prDetails = await this.githubService
+        .getPullRequestWithCommits(admin.id, repo.fullName, params.prNumber)
+        .catch(() => null);
+      if (prDetails) {
+        for (const tid of extractAzureTicketIds(`${prDetails.title} ${prDetails.body}`)) {
+          referencedTicketIds.add(tid);
+        }
+        const prCategory = classifyChange(prDetails.title, prDetails.body, prDetails.labels);
+        const commitBullets = prDetails.commits
+          .map((c) => `- ${c.message.split('\n')[0]} (${c.sha.slice(0, 7)})`)
+          .join('\n');
+        await this.prisma.projectReleaseChange.create({
+          data: {
+            releaseId: release.id,
+            sourceType: 'GITHUB_PR',
+            category: prCategory,
+            aiSuggestedCategory: prCategory,
+            visibility: inferVisibility(prCategory),
+            title: `PR #${prDetails.number} (${prDetails.headBranch} -> ${prDetails.baseBranch}): ${prDetails.title}`.slice(
+              0,
+              195,
+            ),
+            description: `${prDetails.body || ''}${commitBullets ? `\n\nIncluded Commits:\n${commitBullets}` : ''}`.slice(
+              0,
+              1400,
+            ),
+            author: prDetails.author,
+            externalRef: `#${prDetails.number}`,
+            externalUrl: prDetails.htmlUrl,
+            prNumber: prDetails.number,
+          },
+        });
+        for (const c of prDetails.commits.slice(0, 20)) {
+          const firstLine = c.message.split('\n')[0]?.trim() || c.sha.slice(0, 7);
+          for (const tid of extractAzureTicketIds(c.message)) {
+            referencedTicketIds.add(tid);
+          }
+          const cat = classifyChange(firstLine, c.message);
+          await this.prisma.projectReleaseChange.create({
+            data: {
+              releaseId: release.id,
+              sourceType: 'GITHUB_COMMIT',
+              category: cat,
+              aiSuggestedCategory: cat,
+              visibility: inferVisibility(cat),
+              title: firstLine.slice(0, 190),
+              author: c.author,
+              externalRef: c.sha.slice(0, 7),
+              externalUrl: c.htmlUrl,
+              commitSha: c.sha,
+            },
+          });
+        }
+      }
+    } else {
+      const enriched = await this.githubService
+        .enrichPushWithPullRequests({
+          userId: admin.id,
+          fullName: repo.fullName,
+          beforeSha: params.beforeSha,
+          afterSha: params.afterSha,
+          branch: params.branch,
+          inlineCommits: params.commits,
+        })
+        .catch(() => ({
+          commits: params.commits.map((c) => ({
+            sha: c.sha,
+            message: c.message,
+            author: c.author,
+            url: c.url ?? repo.url,
+          })),
+          pullRequests: [] as Array<{
+            number: number;
+            title: string;
+            body: string;
+            author: string;
+            labels: string[];
+            htmlUrl: string;
+            headBranch: string;
+            baseBranch: string;
+            commits: Array<{ sha: string; message: string; author: string }>;
+          }>,
+        }));
+
+      for (const pr of enriched.pullRequests) {
+        for (const tid of extractAzureTicketIds(`${pr.title} ${pr.body}`)) {
+          referencedTicketIds.add(tid);
+        }
+        const category = classifyChange(pr.title, pr.body, pr.labels);
+        await this.prisma.projectReleaseChange.create({
+          data: {
+            releaseId: release.id,
+            sourceType: 'GITHUB_PR',
+            category,
+            aiSuggestedCategory: category,
+            visibility: inferVisibility(category),
+            title: `PR #${pr.number} (${pr.headBranch} -> ${pr.baseBranch}): ${pr.title}`.slice(
+              0,
+              195,
+            ),
+            description: pr.body ? pr.body.slice(0, 1200) : null,
+            author: pr.author,
+            externalRef: `#${pr.number}`,
+            externalUrl: pr.htmlUrl,
+            prNumber: pr.number,
+          },
+        });
+      }
+
+      const commitsToInsert =
+        enriched.commits.length > 0 ? enriched.commits : params.commits;
+      for (const c of commitsToInsert.slice(0, 20)) {
+        const firstLine = c.message.split('\n')[0]?.trim() || c.sha;
+        for (const tid of extractAzureTicketIds(c.message)) {
+          referencedTicketIds.add(tid);
+        }
+        const category = classifyChange(firstLine, c.message);
+        await this.prisma.projectReleaseChange.create({
+          data: {
+            releaseId: release.id,
+            sourceType: 'GITHUB_COMMIT',
+            category,
+            aiSuggestedCategory: category,
+            visibility: inferVisibility(category),
+            title: firstLine.slice(0, 190),
+            author: c.author,
+            externalRef: c.sha.slice(0, 7),
+            externalUrl: c.url ?? repo.url,
+            commitSha: c.sha,
+          },
+        });
+      }
+    }
+
+    if (referencedTicketIds.size > 0) {
+      const workItems = await this.prisma.azureWorkItem.findMany({
+        where: {
+          projectId: repo.projectId,
+          externalId: { in: Array.from(referencedTicketIds) },
         },
       });
+      for (const wi of workItems) {
+        const category = classifyChange(wi.title, '', [], wi.workItemType);
+        await this.prisma.projectReleaseChange.create({
+          data: {
+            releaseId: release.id,
+            sourceType: 'AZURE_WORK_ITEM',
+            category,
+            aiSuggestedCategory: category,
+            visibility: inferVisibility(category),
+            title: wi.title,
+            description: `Azure Boards ${wi.workItemType} · ${wi.state}`,
+            author: wi.assignedTo,
+            externalRef: `AB#${wi.externalId}`,
+            externalUrl: wi.url,
+            workItemId: wi.externalId,
+          },
+        });
+      }
     }
 
     await this.generateNotes(
       release.id,
-      { audience: 'INTERNAL' },
-      actorId,
+      {
+        audience: 'INTERNAL',
+        customInstructions: `Clearly note that these changes were pushed/merged into "${params.branch}" (${environment}).`,
+      },
+      admin.id,
     );
 
-    const projectDestinations = await this.prisma.deliveryDestination.findMany({
-      where: {
-        isActive: true,
-        OR: [
-          { projectId },
-          { channelType: 'MICROSOFT_TEAMS', projectId: null },
-        ],
+    const projectDestinations = repo.autoReleaseNotify
+      ? await this.prisma.deliveryDestination.findMany({
+          where: { isActive: true, projectId: repo.projectId },
+        })
+      : [];
+
+    await this.publishRelease(
+      release.id,
+      {
+        audience: 'INTERNAL',
+        publishToChangelog: true,
+        publishToGitHub: repo.autoPublishToGitHub,
+        githubDraft: false,
+        githubPrerelease: environment !== 'PRODUCTION',
+        destinationIds: projectDestinations.map((d) => d.id),
+        timezone: 'Asia/Kolkata',
       },
-    });
-
-    if (projectDestinations.length > 0) {
-      await this.publishRelease(
-        release.id,
-        {
-          audience: 'INTERNAL',
-          publishToChangelog: true,
-          publishToGitHub: false,
-          githubDraft: false,
-          githubPrerelease: false,
-          destinationIds: projectDestinations.map((d) => d.id),
-          timezone: 'Asia/Kolkata',
-        },
-        actorId,
-      );
-    }
-
-    await this.schedulerService
-      .triggerAutomationEvent(
-        {
-          eventType: 'RELEASE_CREATED',
-          projectId,
-          context: {
-            ProjectName: repo.project?.name ?? repo.repo,
-            version,
-            branch: params.branch,
-            environment,
-            summary: `${params.commits.length} commit(s) pushed by ${params.commits[0]?.author ?? 'GitHub'}`,
-          },
-        },
-        actorId,
-      )
-      .catch(() => undefined);
+      admin.id,
+    );
 
     return this.getReleaseById(release.id);
   }
@@ -1981,47 +2053,6 @@ export class ReleasesService {
   // ============================================================================
   // Helpers
   // ============================================================================
-
-  private async computeCompletenessWarnings(releaseId: string) {
-    const release = await this.prisma.projectRelease.findUnique({
-      where: { id: releaseId },
-      include: { changes: true, notes: true },
-    });
-    if (!release) return [];
-
-    const warnings: Array<{ severity: 'warning' | 'blocker'; message: string }> = [];
-    const activeChanges = release.changes.filter((c) => !c.isExcluded);
-
-    if (activeChanges.length === 0) {
-      warnings.push({
-        severity: 'blocker',
-        message: 'No changes collected or added yet for this release.',
-      });
-    }
-    const missingDesc = activeChanges.filter((c) => !c.description?.trim()).length;
-    if (missingDesc > 0) {
-      warnings.push({
-        severity: 'warning',
-        message: `${missingDesc} change(s) have no detailed description.`,
-      });
-    }
-    const breakingCount = activeChanges.filter(
-      (c) => c.category === 'BREAKING_CHANGES',
-    ).length;
-    if (breakingCount > 0 && release.notes.length === 0) {
-      warnings.push({
-        severity: 'warning',
-        message: `${breakingCount} breaking change(s) detected — review release notes carefully.`,
-      });
-    }
-    if (release.deploymentStatus === 'NOT_DEPLOYED' && release.environment === 'PRODUCTION') {
-      warnings.push({
-        severity: 'warning',
-        message: 'Release deployment status is still NOT_DEPLOYED.',
-      });
-    }
-    return warnings;
-  }
 
   private async upsertPublicationAndMark(
     meta: {
@@ -2128,29 +2159,26 @@ export class ReleasesService {
     title: string;
     summary: string;
     markdownContent: string;
-    sections: Array<{ category: string; entries: Array<{ text: string; refs: string[] }> }>;
   }> {
     const audienceGuidance: Record<ReleaseNoteAudience, string> = {
       TECHNICAL:
-        'Write for software developers and engineers: include technical accuracy, API/schema/CI details, and source references.',
+        'Write for software developers: include technical accuracy, API/schema/CI details, and PR/commit references.',
       BUSINESS:
-        'Write for product managers and business stakeholders: focus on delivered capabilities, workflows, and operational impact.',
+        'Write for product managers and stakeholders: focus on delivered capabilities and operational impact.',
       USER_FACING:
-        'Write for end users/customers: clear, concise, benefit-oriented notes. NEVER expose internal URLs, IAM/DB internals, or ticket codes unless customer-relevant.',
+        'Write for end users: clear, concise, benefit-oriented notes without internal DB/infra details.',
       INTERNAL:
-        'Write for internal engineering & QA teams: balanced overview of features, fixes, infra, and source references.',
+        'Write for internal engineering & QA teams: balanced overview of features, fixes, infra, and references.',
       EXECUTIVE:
-        'Write a crisp executive summary highlighting key themes, business value, and risk areas.',
+        'Write a crisp executive summary highlighting key themes, business value, and risks.',
     };
 
     const systemPrompt = [
       'You are an Engineering Operations Release Notes Generator.',
       audienceGuidance[params.audience],
       'CRITICAL RULES:',
-      '1. ONLY describe changes explicitly listed in the provided input changes. NEVER invent features, bug fixes, or ticket IDs.',
-      '2. Preserve source references (#PR, AB#ID, SHA) accurately inside sections[].entries[].refs.',
-      '3. Return ONLY valid JSON with exact keys:',
-      '{ "title": string, "summary": string, "markdownContent": string, "sections": [{ "category": string, "entries": [{ "text": string, "refs": string[] }] }] }',
+      '1. ONLY describe changes explicitly listed in the provided input changes. NEVER invent features, fixes, or ticket IDs.',
+      '2. Return ONLY valid JSON with exact keys: { "title": string, "summary": string, "markdownContent": string }',
     ].join('\n');
 
     const userPrompt = [

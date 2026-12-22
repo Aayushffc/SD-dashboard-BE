@@ -14,6 +14,11 @@ export class ProjectsController {
     return this.projectsService.listWorkspace();
   }
 
+  @Get(':id')
+  getProject(@Param('id') id: string) {
+    return this.projectsService.getProjectById(id);
+  }
+
   @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
   @Post()
   create(

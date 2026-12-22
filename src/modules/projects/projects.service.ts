@@ -7,7 +7,7 @@ export class ProjectsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async listWorkspace() {
-    const [projects, users, unassignedRepos] = await Promise.all([
+    const [projects, users] = await Promise.all([
       this.prisma.project.findMany({
         orderBy: [{ status: 'asc' }, { updatedAt: 'desc' }],
         include: {
@@ -19,7 +19,18 @@ export class ProjectsService {
             },
           },
           azureConnection: true,
-          _count: { select: { azureWorkItems: true, documents: true } },
+          destinations: {
+            orderBy: [{ channelType: 'asc' }, { name: 'asc' }],
+            select: { id: true, name: true, channelType: true, isActive: true },
+          },
+          _count: {
+            select: {
+              azureWorkItems: true,
+              documents: true,
+              destinations: true,
+              projectReleases: true,
+            },
+          },
         },
       }),
       this.prisma.user.findMany({
@@ -27,14 +38,93 @@ export class ProjectsService {
         orderBy: { name: 'asc' },
         select: { id: true, name: true },
       }),
-      this.prisma.repositoryConnection.findMany({
-        where: { projectId: null },
-        orderBy: { fullName: 'asc' },
-        select: { id: true, fullName: true },
+    ]);
+
+    return { projects, users };
+  }
+
+  async getProjectById(id: string) {
+    const [project, users] = await Promise.all([
+      this.prisma.project.findUnique({
+        where: { id },
+        include: {
+          owner: { select: { id: true, name: true, email: true } },
+          repositories: {
+            orderBy: { fullName: 'asc' },
+            include: {
+              workflowRuns: {
+                take: 20,
+                orderBy: [{ startedAt: 'desc' }, { createdAt: 'desc' }],
+              },
+              pullRequests: {
+                take: 25,
+                orderBy: [{ updatedAt: 'desc' }, { prNumber: 'desc' }],
+              },
+              _count: { select: { workflowRuns: true, pullRequests: true, releases: true } },
+            },
+          },
+          azureConnection: true,
+          azureWorkItems: {
+            take: 200,
+            orderBy: [{ externalId: 'desc' }],
+          },
+          destinations: {
+            orderBy: [{ channelType: 'asc' }, { name: 'asc' }],
+          },
+          projectReleases: {
+            take: 30,
+            orderBy: { createdAt: 'desc' },
+            include: {
+              repository: { select: { id: true, fullName: true, defaultBranch: true } },
+              notes: {
+                select: {
+                  id: true,
+                  audience: true,
+                  title: true,
+                  summary: true,
+                  markdownContent: true,
+                  isApproved: true,
+                },
+              },
+              publications: {
+                orderBy: { createdAt: 'desc' },
+                select: {
+                  id: true,
+                  targetType: true,
+                  targetName: true,
+                  status: true,
+                  externalUrl: true,
+                  publishedAt: true,
+                },
+              },
+            },
+          },
+          documents: {
+            orderBy: { updatedAt: 'desc' },
+            select: {
+              id: true,
+              title: true,
+              slug: true,
+              category: true,
+              version: true,
+              updatedAt: true,
+              author: { select: { id: true, name: true } },
+            },
+          },
+        },
+      }),
+      this.prisma.user.findMany({
+        where: { isActive: true },
+        orderBy: { name: 'asc' },
+        select: { id: true, name: true },
       }),
     ]);
 
-    return { projects, users, unassignedRepos };
+    if (!project) {
+      throw new NotFoundException(`Project ${id} not found`);
+    }
+
+    return { project, users };
   }
 
   async create(userId: string, dto: ProjectDto) {

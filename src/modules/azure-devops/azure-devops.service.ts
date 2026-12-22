@@ -1,52 +1,17 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../database/prisma.service.js';
 import type {
   AzureConnectDto,
   AzureDiscoverDto,
-  AzureImportAllDto,
 } from './dto/azure-devops.dto.js';
-
-export interface AzureImportJobResultItem {
-  azureProject: string;
-  projectCode: string;
-  syncedCount: number;
-  reposCount: number;
-  pipelinesCount: number;
-}
-
-export interface AzureImportJobState {
-  jobId: string;
-  organization: string;
-  status: 'RUNNING' | 'COMPLETED' | 'FAILED';
-  totalProjects: number;
-  completedProjects: number;
-  currentProject: string | null;
-  totalWorkItemsSynced: number;
-  results: AzureImportJobResultItem[];
-  error: string | null;
-  startedAt: string;
-  finishedAt: string | null;
-}
 
 function fieldString(val: unknown, fallback: string): string {
   return typeof val === 'string' && val.length > 0 ? val : fallback;
 }
 
-function toProjectCode(rawName: string): string {
-  const base = rawName
-    .toUpperCase()
-    .replace(/[^A-Z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 20);
-  return base || 'AZDO-PROJECT';
-}
-
 @Injectable()
 export class AzureDevopsService {
-  private readonly importJobs = new Map<string, AzureImportJobState>();
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
@@ -158,79 +123,25 @@ export class AzureDevopsService {
     };
   }
 
-  private async resolveOrCreateHubProject(params: {
-    userId: string;
-    projectId?: string | null;
-    autoCreateProject: boolean;
-    organization: string;
-    azureProject: string;
-    description?: string | null;
-  }) {
-    if (params.projectId && params.projectId !== 'AUTO' && !params.autoCreateProject) {
-      const found = await this.prisma.project.findUnique({
-        where: { id: params.projectId },
-        select: { id: true, code: true, name: true },
-      });
-      if (!found) {
-        throw new NotFoundException('Selected Hub Project not found');
-      }
-      return found;
-    }
-
-    // Check if an Azure connection already links this org + project
-    const existingConn = await this.prisma.azureDevOpsConnection.findFirst({
-      where: {
-        organization: { equals: params.organization, mode: 'insensitive' },
-        azureProject: { equals: params.azureProject, mode: 'insensitive' },
-      },
-      include: { project: { select: { id: true, code: true, name: true } } },
-    });
-    if (existingConn) {
-      return existingConn.project;
-    }
-
-    const baseCode = toProjectCode(params.azureProject);
-    let candidateCode = baseCode;
-    let suffix = 2;
-    while (
-      await this.prisma.project.findUnique({
-        where: { code: candidateCode },
-        select: { id: true },
-      })
-    ) {
-      const tag = `-${suffix}`;
-      candidateCode = `${baseCode.slice(0, Math.max(1, 20 - tag.length))}${tag}`;
-      suffix += 1;
-    }
-
-    return this.prisma.project.create({
-      data: {
-        code: candidateCode,
-        name: params.azureProject,
-        description:
-          params.description ||
-          `Imported from Azure DevOps (${params.organization}/${params.azureProject}).`,
-        status: 'ACTIVE',
-        techStack: 'Azure DevOps',
-        ownerId: params.userId,
-      },
+  private async requireHubProject(projectId: string) {
+    const found = await this.prisma.project.findUnique({
+      where: { id: projectId },
       select: { id: true, code: true, name: true },
     });
+    if (!found) {
+      throw new NotFoundException(
+        'Selected Project not found. Every Azure DevOps board must belong to a Project.',
+      );
+    }
+    return found;
   }
 
-  async connectAndSync(userId: string, dto: AzureConnectDto, azureProjectDescription?: string | null) {
+  async connectAndSync(userId: string, dto: AzureConnectDto) {
     const activePat = this.resolvePat(dto.pat);
     const organization = dto.organization.trim();
     const azureProject = dto.azureProject.trim();
 
-    const hubProject = await this.resolveOrCreateHubProject({
-      userId,
-      projectId: dto.projectId,
-      autoCreateProject: dto.autoCreateProject || !dto.projectId || dto.projectId === 'AUTO',
-      organization,
-      azureProject,
-      description: azureProjectDescription,
-    });
+    const hubProject = await this.requireHubProject(dto.projectId);
 
     const previousConn = await this.prisma.azureDevOpsConnection.findUnique({
       where: { projectId: hubProject.id },
@@ -494,106 +405,6 @@ export class AzureDevopsService {
       projectName: hubProject.name,
       message: null,
     };
-  }
-
-  async startImportAllJob(userId: string, dto: AzureImportAllDto): Promise<AzureImportJobState> {
-    const discovered = await this.discoverProjects({
-      organization: dto.organization,
-      pat: dto.pat,
-    });
-
-    const wantedSet =
-      dto.projectNames && dto.projectNames.length > 0
-        ? new Set(dto.projectNames.map((n) => n.toLowerCase()))
-        : null;
-
-    const targets = wantedSet
-      ? discovered.projects.filter((p) => wantedSet.has(p.name.toLowerCase()))
-      : discovered.projects;
-
-    if (targets.length === 0) {
-      throw new BadRequestException(
-        `No matching projects found in organization "${discovered.organization}".`,
-      );
-    }
-
-    const jobId = randomUUID();
-    const job: AzureImportJobState = {
-      jobId,
-      organization: discovered.organization,
-      status: 'RUNNING',
-      totalProjects: targets.length,
-      completedProjects: 0,
-      currentProject: targets[0]?.name ?? null,
-      totalWorkItemsSynced: 0,
-      results: [],
-      error: null,
-      startedAt: new Date().toISOString(),
-      finishedAt: null,
-    };
-
-    this.importJobs.set(jobId, job);
-
-    // Prune older completed jobs if map grows large
-    if (this.importJobs.size > 30) {
-      const oldestKey = this.importJobs.keys().next().value;
-      if (oldestKey && oldestKey !== jobId) {
-        this.importJobs.delete(oldestKey);
-      }
-    }
-
-    void this.runImportJob(userId, job, targets, dto.pat);
-    return { ...job };
-  }
-
-  getImportJobStatus(jobId: string): AzureImportJobState {
-    const job = this.importJobs.get(jobId);
-    if (!job) {
-      throw new NotFoundException('Azure DevOps import job not found');
-    }
-    return { ...job, results: [...job.results] };
-  }
-
-  private async runImportJob(
-    userId: string,
-    job: AzureImportJobState,
-    targets: { name: string; description: string | null }[],
-    pat?: string | null,
-  ) {
-    try {
-      for (const proj of targets) {
-        job.currentProject = proj.name;
-        const synced = await this.connectAndSync(
-          userId,
-          {
-            projectId: null,
-            autoCreateProject: true,
-            organization: job.organization,
-            azureProject: proj.name,
-            pat,
-          },
-          proj.description,
-        );
-        job.totalWorkItemsSynced += synced.syncedCount;
-        job.completedProjects += 1;
-        job.results.push({
-          azureProject: proj.name,
-          projectCode: synced.projectCode,
-          syncedCount: synced.syncedCount,
-          reposCount: synced.reposCount,
-          pipelinesCount: synced.pipelinesCount,
-        });
-      }
-      job.currentProject = null;
-      job.status = 'COMPLETED';
-      job.finishedAt = new Date().toISOString();
-    } catch (err) {
-      job.currentProject = null;
-      job.status = 'FAILED';
-      job.error =
-        err instanceof Error ? err.message : 'Azure DevOps import job failed.';
-      job.finishedAt = new Date().toISOString();
-    }
   }
 
   async removeConnection(id: string) {

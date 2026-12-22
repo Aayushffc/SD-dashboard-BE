@@ -1013,16 +1013,16 @@ async function main() {
       slug: "integrations-github-azure-ai",
       category: "INTEGRATION_DOCUMENTATION" as const,
       content: [
-        "# Integrations Guide",
+        "# Project-First Integrations Guide",
         "",
-        "## GitHub (`/github`)",
-        "- Supports **GitHub OAuth** and a per-user **Org PAT Fallback** (for organizations that restrict unapproved OAuth apps).",
-        "- Imports `README.md`, `docs/` markdown files, pull requests, workflow runs, and branches.",
-        "- Supports triggering `workflow_dispatch` workflows with branch/input parameters and re-running jobs.",
+        "## Projects & Step-by-Step Onboarding (`/projects`)",
+        "- Every GitHub repository and Azure DevOps board lives inside a Hub **Project**.",
+        "- Create a project using the step-by-step wizard to connect 1+ GitHub repositories (OAuth or Org PAT), an Azure DevOps board, and Microsoft Teams / Email delivery channels.",
         "",
-        "## Azure DevOps (`/azure-devops`)",
-        "- Discovers all projects inside an organization (`MechlinTechno`) and runs background import jobs with live polling.",
-        "- Syncs work items, Azure Git repositories, pipelines, sprints, and project summary briefs.",
+        "## Inside Each Project (`/projects/[id]`)",
+        "- **Repositories & Actions:** Sync README/docs, PRs, branches, workflow runs, and dispatch GitHub Actions.",
+        "- **Azure Board:** Sync work items, view by list or Kanban columns, and manage sprints.",
+        "- **Release Notes & Channels:** Track webhook-driven release notes and linked Teams/Email channels.",
         "",
         "## AI Ticket Generator (`/ai`)",
         "- Connects one or more GitHub repositories (e.g., Backend + Frontend) + project docs + Azure Boards items.",
@@ -1137,14 +1137,7 @@ async function main() {
     }
   }
 
-  // 9c. Link unlinked platform repos if present
-  await prisma.repositoryConnection.updateMany({
-    where: {
-      projectId: null,
-      fullName: { in: ["Aayushffc/SD-Dashboard", "Aayushffc/SD-dashboard-BE"] },
-    },
-    data: { projectId: engOpsProject.id },
-  });
+  // 9c. Projects start clean — repositories and Azure Boards are linked through Projects.
 
   // 10. Seed Activity Timeline (only if empty)
   const existingActivities = await prisma.activityLog.count();

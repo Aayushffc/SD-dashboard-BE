@@ -9,7 +9,6 @@ import { oauthSyncSchema } from '../auth/dto/oauth-sync.dto.js';
 import {
   azureConnectSchema,
   azureDiscoverSchema,
-  azureImportAllSchema,
 } from '../azure-devops/dto/azure-devops.dto.js';
 import { docSchema } from '../documentation/dto/documentation.dto.js';
 import {
@@ -34,13 +33,12 @@ import {
   addManualChangeSchema,
   approvalDecisionSchema,
   collectChangesSchema,
+  createReleaseFromPrSchema,
   createReleaseSchema,
   createReleaseTemplateSchema,
   generateNotesSchema,
   publishReleaseSchema,
   repoAutomationSchema,
-  rewriteNoteSchema,
-  simulatePushReleaseSchema,
   updateChangeSchema,
   updateNoteSchema,
   updateReleaseSchema,
@@ -133,7 +131,6 @@ export function buildOpenApiDocument() {
     DispatchWorkflowDto: zodToOpenApiSchema(dispatchWorkflowSchema),
     AzureConnectDto: zodToOpenApiSchema(azureConnectSchema),
     AzureDiscoverDto: zodToOpenApiSchema(azureDiscoverSchema),
-    AzureImportAllDto: zodToOpenApiSchema(azureImportAllSchema),
     LinkAiContextDto: zodToOpenApiSchema(linkAiContextSchema),
     GenerateTicketsDto: zodToOpenApiSchema(generateTicketsSchema),
     GenerateMomDto: zodToOpenApiSchema(generateMomSchema),
@@ -161,19 +158,18 @@ export function buildOpenApiDocument() {
     UpdateAutomationRuleDto: zodToOpenApiSchema(updateAutomationRuleSchema),
     TriggerAutomationEventDto: zodToOpenApiSchema(triggerAutomationEventSchema),
     CreateReleaseDto: zodToOpenApiSchema(createReleaseSchema),
+    CreateReleaseFromPrDto: zodToOpenApiSchema(createReleaseFromPrSchema),
     UpdateReleaseDto: zodToOpenApiSchema(updateReleaseSchema),
     CollectChangesDto: zodToOpenApiSchema(collectChangesSchema),
     AddManualChangeDto: zodToOpenApiSchema(addManualChangeSchema),
     UpdateChangeDto: zodToOpenApiSchema(updateChangeSchema),
     GenerateNotesDto: zodToOpenApiSchema(generateNotesSchema),
     UpdateNoteDto: zodToOpenApiSchema(updateNoteSchema),
-    RewriteNoteDto: zodToOpenApiSchema(rewriteNoteSchema),
     ApprovalDecisionDto: zodToOpenApiSchema(approvalDecisionSchema),
     PublishReleaseDto: zodToOpenApiSchema(publishReleaseSchema),
     CreateReleaseTemplateDto: zodToOpenApiSchema(createReleaseTemplateSchema),
     UpdateReleaseTemplateDto: zodToOpenApiSchema(updateReleaseTemplateSchema),
     RepoAutomationDto: zodToOpenApiSchema(repoAutomationSchema),
-    SimulatePushReleaseDto: zodToOpenApiSchema(simulatePushReleaseSchema),
   };
 
   return {
@@ -360,9 +356,9 @@ export function buildOpenApiDocument() {
       '/api/projects': {
         get: {
           tags: ['Projects'],
-          summary: 'List Hub Projects with linked GitHub repos & Azure DevOps connections',
+          summary: 'List Hub Projects with linked GitHub repos, Azure DevOps boards, and delivery channels',
           responses: {
-            '200': jsonResponse('Projects workspace', { projects: [], users: [], unassignedRepos: [] }),
+            '200': jsonResponse('Projects workspace', { projects: [], users: [] }),
           },
         },
         post: {
@@ -382,6 +378,12 @@ export function buildOpenApiDocument() {
         },
       },
       '/api/projects/{id}': {
+        get: {
+          tags: ['Projects'],
+          summary: 'Get full Hub Project details (repos, runs, PRs, Azure Board, channels, releases, docs)',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Project details', { project: {}, users: [] }) },
+        },
         patch: {
           tags: ['Projects'],
           summary: 'Update a Hub Project',
@@ -395,7 +397,7 @@ export function buildOpenApiDocument() {
         },
         delete: {
           tags: ['Projects'],
-          summary: 'Delete a Hub Project',
+          summary: 'Delete a Hub Project (cascades connected repos and Azure board)',
           parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
           responses: { '200': jsonResponse('Deleted', { deleted: true }) },
         },
@@ -450,10 +452,10 @@ export function buildOpenApiDocument() {
       '/api/github/repos/connect': {
         post: {
           tags: ['GitHub'],
-          summary: 'Connect & sync a GitHub repo (README, docs/, PRs, Actions) and optionally auto-create Hub Project',
+          summary: 'Connect & sync a GitHub repo (README, docs/, PRs, Actions) into an existing Hub Project',
           requestBody: jsonRequestBody('ConnectRepoDto', {
             repoInput: 'Aayushffc/SD-Dashboard',
-            autoCreateProject: true,
+            projectId: 'prj_1',
             importReadmeToDocs: true,
           }),
           responses: {
@@ -545,47 +547,12 @@ export function buildOpenApiDocument() {
           },
         },
       },
-      '/api/azure-devops/import-all': {
-        post: {
-          tags: ['Azure DevOps'],
-          summary: 'Start background import job for an Azure DevOps organization',
-          requestBody: jsonRequestBody('AzureImportAllDto', {
-            organization: 'MechlinTechno',
-            projectNames: ['Ghost-QA'],
-          }),
-          responses: {
-            '200': jsonResponse('Background job started', {
-              jobId: '8a1c...',
-              organization: 'MechlinTechno',
-              status: 'RUNNING',
-              totalProjects: 1,
-              completedProjects: 0,
-            }),
-          },
-        },
-      },
-      '/api/azure-devops/import-jobs/{jobId}': {
-        get: {
-          tags: ['Azure DevOps'],
-          summary: 'Poll background Azure DevOps import job progress',
-          parameters: [{ name: 'jobId', in: 'path', required: true, schema: { type: 'string' } }],
-          responses: {
-            '200': jsonResponse('Job state', {
-              jobId: '8a1c...',
-              status: 'COMPLETED',
-              totalProjects: 4,
-              completedProjects: 4,
-              totalWorkItemsSynced: 120,
-            }),
-          },
-        },
-      },
       '/api/azure-devops/connect': {
         post: {
           tags: ['Azure DevOps'],
-          summary: 'Connect & sync a single Azure DevOps project to a Hub Project',
+          summary: 'Connect & sync an Azure DevOps board into an existing Hub Project',
           requestBody: jsonRequestBody('AzureConnectDto', {
-            autoCreateProject: true,
+            projectId: 'prj_1',
             organization: 'MechlinTechno',
             azureProject: 'Ghost-QA',
           }),
@@ -1209,7 +1176,6 @@ export function buildOpenApiDocument() {
           requestBody: jsonRequestBody('CollectChangesDto', {
             includeGitHub: true,
             includeAzure: true,
-            forceRefresh: false,
           }),
           responses: { '201': jsonResponse('Changes collected', { id: 'rel_1', changes: [] }) },
         },
@@ -1266,7 +1232,7 @@ export function buildOpenApiDocument() {
       '/api/releases/{id}/notes/{noteId}': {
         patch: {
           tags: ['Releases'],
-          summary: 'Save edits to release notes (creates immutable version, invalidates prior approval)',
+          summary: 'Save edits to release notes',
           parameters: [
             { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
             { name: 'noteId', in: 'path', required: true, schema: { type: 'string' } },
@@ -1275,18 +1241,6 @@ export function buildOpenApiDocument() {
             markdownContent: '# Release v1.2.0\n\n## New Features\n- Added Release Notes module.',
           }),
           responses: { '200': jsonResponse('Note saved', { id: 'rel_1' }) },
-        },
-      },
-      '/api/releases/{id}/notes/{noteId}/rewrite': {
-        post: {
-          tags: ['Releases'],
-          summary: 'Rewrite release notes with AI (technical, user-friendly, shorten, expand, executive)',
-          parameters: [
-            { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
-            { name: 'noteId', in: 'path', required: true, schema: { type: 'string' } },
-          ],
-          requestBody: jsonRequestBody('RewriteNoteDto', { mode: 'make_user_friendly' }),
-          responses: { '201': jsonResponse('Rewritten', { id: 'rel_1' }) },
         },
       },
       '/api/releases/{id}/submit-review': {
@@ -1334,17 +1288,6 @@ export function buildOpenApiDocument() {
           responses: { '201': jsonResponse('Retried', { id: 'rel_1' }) },
         },
       },
-      '/api/releases/{id}/compare/{targetId}': {
-        get: {
-          tags: ['Releases'],
-          summary: 'Compare collected changes between two releases',
-          parameters: [
-            { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
-            { name: 'targetId', in: 'path', required: true, schema: { type: 'string' } },
-          ],
-          responses: { '200': jsonResponse('Comparison diff', { summary: {}, added: [], removed: [] }) },
-        },
-      },
       '/api/releases/templates': {
         post: {
           tags: ['Releases'],
@@ -1372,28 +1315,47 @@ export function buildOpenApiDocument() {
           responses: { '200': jsonResponse('Deleted', { deleted: true }) },
         },
       },
+      '/api/releases/repositories/{repoId}/refs': {
+        get: {
+          tags: ['Releases'],
+          summary: 'Fetch live GitHub branches and tags for a connected repository',
+          parameters: [{ name: 'repoId', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Repository refs', { defaultBranch: 'main', branches: [], tags: [] }) },
+        },
+      },
+      '/api/releases/repositories/{repoId}/latest-pr': {
+        get: {
+          tags: ['Releases'],
+          summary: 'Fetch the latest merged PR, its commits, recent commits, and linked AB# tickets on a branch',
+          parameters: [
+            { name: 'repoId', in: 'path', required: true, schema: { type: 'string' } },
+            { name: 'branch', in: 'query', required: false, schema: { type: 'string' } },
+            { name: 'prNumber', in: 'query', required: false, schema: { type: 'integer' } },
+          ],
+          responses: { '200': jsonResponse('Latest merged PR details', { latestPr: null, recentMergedPrs: [] }) },
+        },
+      },
+      '/api/releases/from-pr': {
+        post: {
+          tags: ['Releases'],
+          summary: 'Create a release and generate AI notes directly from a merged PR or branch commits',
+          requestBody: jsonRequestBody('CreateReleaseFromPrDto', {
+            repositoryId: 'repo_1',
+            branch: 'main',
+          }),
+          responses: { '201': jsonResponse('Release created with generated notes', { id: 'rel_1' }) },
+        },
+      },
       '/api/releases/repositories/{repoId}/automation': {
         patch: {
           tags: ['Releases'],
-          summary: 'Enable or disable auto-generating & sending release notes on GitHub push/merge',
+          summary: 'Configure webhook-only auto-release branches and GitHub webhook registration',
           parameters: [{ name: 'repoId', in: 'path', required: true, schema: { type: 'string' } }],
           requestBody: jsonRequestBody('RepoAutomationDto', {
             autoReleaseOnPush: true,
-            autoReleaseBranches: ['main', 'staging', 'dev'],
+            autoReleaseBranches: ['main'],
           }),
           responses: { '200': jsonResponse('Updated', { id: 'repo_1', autoReleaseOnPush: true }) },
-        },
-      },
-      '/api/releases/auto-push/simulate': {
-        post: {
-          tags: ['Releases'],
-          summary: 'Simulate a GitHub push to auto-generate AI release notes and dispatch to Teams/Email',
-          requestBody: jsonRequestBody('SimulatePushReleaseDto', {
-            repositoryId: 'repo_1',
-            branch: 'main',
-            commitMessage: 'feat: added automated release note dispatch',
-          }),
-          responses: { '201': jsonResponse('Auto-release created & dispatched', { id: 'rel_1' }) },
         },
       },
       '/api/releases/webhooks/github': {
