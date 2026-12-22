@@ -151,6 +151,9 @@ enum ActivityAction {
   TEAM_MEMBER_UPDATED
   IDEA_CREATED
   WORKFLOW_CREATED
+  DELIVERY_SCHEDULED
+  DELIVERY_SENT
+  DELIVERY_FAILED
 }
 
 // ============================================================================
@@ -184,6 +187,12 @@ model User {
   ownedDecisions    Decision[]         @relation("DecisionOwner")
   ownedProjects     Project[]          @relation("ProjectOwner")
   activities        ActivityLog[]      @relation("ActivityActor")
+  createdTemplates  ContentTemplate[]  @relation("TemplateCreator")
+  createdDestinations DeliveryDestination[] @relation("DestinationCreator")
+  createdSchedules  DeliverySchedule[] @relation("ScheduleCreator")
+  triggeredDeliveries DeliveryExecution[] @relation("DeliveryTriggerUser")
+  approvedDeliveries  DeliveryExecution[] @relation("DeliveryApprover")
+  createdAutomationRules AutomationRule[] @relation("RuleCreator")
 }
 
 model Account {
@@ -565,6 +574,11 @@ model Project {
   azureConnection AzureDevOpsConnection?
   azureWorkItems  AzureWorkItem[]
   documents       Document[]
+  templates       ContentTemplate[]
+  destinations    DeliveryDestination[]
+  schedules       DeliverySchedule[]
+  deliveries      DeliveryExecution[]
+  automationRules AutomationRule[]
 }
 
 model RepositoryConnection {
@@ -665,4 +679,278 @@ model AzureWorkItem {
 
   @@unique([projectId, externalId])
   @@index([projectId, state])
+}
+
+// ============================================================================
+// Scheduling & Automated Delivery Module
+// ============================================================================
+
+enum DeliveryContentType {
+  MOM
+  DAILY_UPDATE
+  WEEKLY_REPORT
+  RELEASE_NOTES
+  QA_REPORT
+  SECURITY_REPORT
+  ANNOUNCEMENT
+  REMINDER
+  DEPLOYMENT_NOTIFICATION
+  INCIDENT_NOTIFICATION
+  CUSTOM
+}
+
+enum DeliveryChannelType {
+  EMAIL
+  MICROSOFT_TEAMS
+  DASHBOARD
+}
+
+enum ScheduleFrequency {
+  ONCE
+  DAILY
+  WEEKDAYS
+  WEEKLY
+  MONTHLY
+  CUSTOM
+}
+
+enum ScheduleStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  COMPLETED
+  CANCELLED
+}
+
+enum DeliveryStatus {
+  QUEUED
+  PROCESSING
+  SENT
+  FAILED
+  PARTIALLY_FAILED
+  RETRY_SCHEDULED
+  CANCELLED
+  AWAITING_APPROVAL
+}
+
+model ContentTemplate {
+  id              String              @id @default(cuid())
+  name            String
+  slug            String              @unique
+  description     String?
+  contentType     DeliveryContentType @default(CUSTOM)
+  subjectTemplate String
+  bodyTemplate    String
+  variables       String[]
+  isSystem        Boolean             @default(false)
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  projectId   String?
+  project     Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  createdById String?
+  createdBy   User?    @relation("TemplateCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  schedules       DeliverySchedule[]
+  automationRules AutomationRule[]
+
+  @@index([contentType])
+  @@index([projectId])
+}
+
+model DeliveryDestination {
+  id               String              @id @default(cuid())
+  name             String
+  description      String?
+  channelType      DeliveryChannelType
+  isDefault        Boolean             @default(false)
+  isActive         Boolean             @default(true)
+  emailRecipients  String[]
+  ccRecipients     String[]
+  bccRecipients    String[]
+  teamsWebhookUrl  String?
+  teamsTeamId      String?
+  teamsTeamName    String?
+  teamsChannelId   String?
+  teamsChannelName String?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  projectId   String?
+  project     Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  createdById String?
+  createdBy   User?    @relation("DestinationCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  scheduleLinks DeliveryScheduleDestination[]
+  ruleLinks     AutomationRuleDestination[]
+  attempts      DeliveryAttempt[]
+
+  @@index([channelType, isActive])
+  @@index([projectId])
+}
+
+model DeliverySchedule {
+  id                String              @id @default(cuid())
+  title             String
+  contentType       DeliveryContentType @default(CUSTOM)
+  subject           String
+  body              String
+  templateVariables Json?
+  frequency         ScheduleFrequency   @default(ONCE)
+  status            ScheduleStatus      @default(ACTIVE)
+  timezone          String              @default("Asia/Kolkata")
+  runAt             DateTime
+  nextRunAt         DateTime?
+  lastRunAt         DateTime?
+  timeOfDay         String?
+  weekdays          Int[]
+  dayOfMonth        Int?
+  intervalDays      Int?
+  rrule             String?
+  endDate           DateTime?
+  maxOccurrences    Int?
+  occurrenceCount   Int                 @default(0)
+  skipNextRun       Boolean             @default(false)
+  requireApproval   Boolean             @default(false)
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  templateId  String?
+  template    ContentTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  projectId   String?
+  project     Project?         @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  createdById String?
+  createdBy   User?            @relation("ScheduleCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  destinations DeliveryScheduleDestination[]
+  executions   DeliveryExecution[]
+
+  @@index([status, nextRunAt])
+  @@index([projectId])
+}
+
+model DeliveryScheduleDestination {
+  id            String   @id @default(cuid())
+  scheduleId    String
+  destinationId String
+  createdAt     DateTime @default(now())
+
+  schedule    DeliverySchedule    @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  destination DeliveryDestination @relation(fields: [destinationId], references: [id], onDelete: Cascade)
+
+  @@unique([scheduleId, destinationId])
+}
+
+model DeliveryExecution {
+  id                String              @id @default(cuid())
+  title             String
+  contentType       DeliveryContentType
+  subject           String
+  renderedBody      String
+  status            DeliveryStatus      @default(QUEUED)
+  triggerMode       String              @default("SCHEDULED")
+  scheduledFor      DateTime?
+  startedAt         DateTime?
+  completedAt       DateTime?
+  approvedAt        DateTime?
+  totalDestinations Int                 @default(0)
+  sentCount         Int                 @default(0)
+  failedCount       Int                 @default(0)
+  errorSummary      String?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  scheduleId    String?
+  schedule      DeliverySchedule? @relation(fields: [scheduleId], references: [id], onDelete: SetNull)
+  automationRuleId String?
+  automationRule   AutomationRule? @relation(fields: [automationRuleId], references: [id], onDelete: SetNull)
+  projectId     String?
+  project       Project?          @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  triggeredById String?
+  triggeredBy   User?             @relation("DeliveryTriggerUser", fields: [triggeredById], references: [id], onDelete: SetNull)
+  approvedById  String?
+  approvedBy    User?             @relation("DeliveryApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+
+  attempts DeliveryAttempt[]
+
+  @@index([status, createdAt(sort: Desc)])
+  @@index([scheduleId])
+  @@index([projectId])
+}
+
+model DeliveryAttempt {
+  id               String              @id @default(cuid())
+  destinationName  String
+  channelType      DeliveryChannelType
+  status           DeliveryStatus      @default(QUEUED)
+  attemptNumber    Int                 @default(1)
+  providerResponse String?
+  errorMessage     String?
+  nextRetryAt      DateTime?
+  deliveredAt      DateTime?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  executionId   String
+  execution     DeliveryExecution    @relation(fields: [executionId], references: [id], onDelete: Cascade)
+  destinationId String?
+  destination   DeliveryDestination? @relation(fields: [destinationId], references: [id], onDelete: SetNull)
+
+  @@index([executionId])
+  @@index([status, nextRetryAt])
+}
+
+enum AutomationEventType {
+  PR_MERGED
+  RELEASE_CREATED
+  DEPLOYMENT_SUCCEEDED
+  DEPLOYMENT_FAILED
+  TICKET_READY_FOR_QA
+  QA_COMPLETED
+  SECURITY_SCAN_COMPLETED
+  REQUIREMENT_APPROVED
+  TASK_OVERDUE
+  INCIDENT_CREATED
+}
+
+model AutomationRule {
+  id              String              @id @default(cuid())
+  name            String
+  description     String?
+  eventType       AutomationEventType
+  isActive        Boolean             @default(true)
+  conditions      Json?
+  contentType     DeliveryContentType @default(CUSTOM)
+  subjectTemplate String
+  bodyTemplate    String
+  requireApproval Boolean             @default(false)
+  lastTriggeredAt DateTime?
+  triggerCount    Int                 @default(0)
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  templateId  String?
+  template    ContentTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  projectId   String?
+  project     Project?         @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  createdById String?
+  createdBy   User?            @relation("RuleCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  destinations AutomationRuleDestination[]
+  executions   DeliveryExecution[]
+
+  @@index([eventType, isActive])
+  @@index([projectId])
+}
+
+model AutomationRuleDestination {
+  id            String   @id @default(cuid())
+  ruleId        String
+  destinationId String
+  createdAt     DateTime @default(now())
+
+  rule        AutomationRule      @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  destination DeliveryDestination @relation(fields: [destinationId], references: [id], onDelete: Cascade)
+
+  @@unique([ruleId, destinationId])
 }

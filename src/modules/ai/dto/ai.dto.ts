@@ -26,5 +26,17 @@ export const generateTicketsSchema = z.object({
     .default('balanced'),
 });
 
+export const generateMomSchema = z.object({
+  transcript: z
+    .string()
+    .trim()
+    .min(20, 'Paste the meeting transcript (min 20 chars)')
+    .max(25000),
+  projectId: z.string().optional().nullable(),
+  meetingTitle: z.string().trim().max(160).optional().nullable(),
+  meetingDate: z.string().trim().max(40).optional().nullable(),
+});
+
 export type LinkAiContextDto = z.infer<typeof linkAiContextSchema>;
 export type GenerateTicketsDto = z.infer<typeof generateTicketsSchema>;
+export type GenerateMomDto = z.infer<typeof generateMomSchema>;

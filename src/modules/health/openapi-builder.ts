@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { generateTicketsSchema, linkAiContextSchema } from '../ai/dto/ai.dto.js';
+import {
+  generateMomSchema,
+  generateTicketsSchema,
+  linkAiContextSchema,
+} from '../ai/dto/ai.dto.js';
 import { loginSchema } from '../auth/dto/login.dto.js';
 import { oauthSyncSchema } from '../auth/dto/oauth-sync.dto.js';
 import {
@@ -31,6 +35,18 @@ import {
   milestoneStatusPatchSchema,
   releaseSchema,
 } from '../roadmap/dto/roadmap.dto.js';
+import {
+  createAutomationRuleSchema,
+  createDestinationSchema,
+  createScheduleSchema,
+  createTemplateSchema,
+  triggerAutomationEventSchema,
+  triggerDeliverySchema,
+  updateAutomationRuleSchema,
+  updateDestinationSchema,
+  updateScheduleSchema,
+  updateTemplateSchema,
+} from '../scheduler/dto/scheduler.dto.js';
 import { settingsSchema } from '../settings/dto/settings.dto.js';
 import { createUserSchema } from '../users/dto/create-user.dto.js';
 import { updateUserSchema } from '../users/dto/update-user.dto.js';
@@ -104,6 +120,7 @@ export function buildOpenApiDocument() {
     AzureImportAllDto: zodToOpenApiSchema(azureImportAllSchema),
     LinkAiContextDto: zodToOpenApiSchema(linkAiContextSchema),
     GenerateTicketsDto: zodToOpenApiSchema(generateTicketsSchema),
+    GenerateMomDto: zodToOpenApiSchema(generateMomSchema),
     ModuleDto: zodToOpenApiSchema(moduleSchema),
     ModuleQuickFieldsDto: zodToOpenApiSchema(moduleQuickFieldsSchema),
     ModuleTechnicalDto: zodToOpenApiSchema(moduleTechnicalSchema),
@@ -117,6 +134,16 @@ export function buildOpenApiDocument() {
     MilestoneStatusPatchDto: zodToOpenApiSchema(milestoneStatusPatchSchema),
     DocDto: zodToOpenApiSchema(docSchema),
     SettingsDto: zodToOpenApiSchema(settingsSchema),
+    CreateTemplateDto: zodToOpenApiSchema(createTemplateSchema),
+    UpdateTemplateDto: zodToOpenApiSchema(updateTemplateSchema),
+    CreateDestinationDto: zodToOpenApiSchema(createDestinationSchema),
+    UpdateDestinationDto: zodToOpenApiSchema(updateDestinationSchema),
+    CreateScheduleDto: zodToOpenApiSchema(createScheduleSchema),
+    UpdateScheduleDto: zodToOpenApiSchema(updateScheduleSchema),
+    TriggerDeliveryDto: zodToOpenApiSchema(triggerDeliverySchema),
+    CreateAutomationRuleDto: zodToOpenApiSchema(createAutomationRuleSchema),
+    UpdateAutomationRuleDto: zodToOpenApiSchema(updateAutomationRuleSchema),
+    TriggerAutomationEventDto: zodToOpenApiSchema(triggerAutomationEventSchema),
   };
 
   return {
@@ -580,6 +607,25 @@ export function buildOpenApiDocument() {
           },
         },
       },
+      '/api/ai/generate-mom': {
+        post: {
+          tags: ['AI'],
+          summary: 'Generate detailed Minutes of Meeting (MOM) from a meeting transcript using project context',
+          requestBody: jsonRequestBody('GenerateMomDto', {
+            transcript: 'Admin: Let us finalize the Teams webhook integration by Friday...',
+            projectId: 'prj_1',
+            meetingTitle: 'Weekly Architecture Sync',
+            meetingDate: '2026-12-22',
+          }),
+          responses: {
+            '200': jsonResponse('Generated MOM', {
+              subject: 'ENG-OPS – Weekly Architecture Sync – MOM (2026-12-22)',
+              markdownBody: '# Meeting Minutes...',
+            }),
+            '400': error400,
+          },
+        },
+      },
       '/api/ai/generate-tickets': {
         post: {
           tags: ['AI'],
@@ -834,6 +880,242 @@ export function buildOpenApiDocument() {
             currentPhase: 'Phase 1 — Integrations & AI',
           }),
           responses: { '200': jsonResponse('Updated', { workspaceName: 'Engineering Operations Hub' }) },
+        },
+      },
+      '/api/scheduler': {
+        get: {
+          tags: ['Scheduler'],
+          summary: 'Get Scheduling & Automated Delivery workspace overview',
+          responses: {
+            '200': jsonResponse('Scheduler workspace data', {
+              stats: { totalSchedules: 2, activeSchedules: 1, sentDeliveries: 5 },
+              providerStatus: { smtpConfigured: false, teamsWebhookConfigured: false },
+              schedules: [],
+              templates: [],
+              destinations: [],
+              executions: [],
+            }),
+          },
+        },
+      },
+      '/api/scheduler/templates': {
+        get: {
+          tags: ['Scheduler'],
+          summary: 'List content templates',
+          responses: { '200': jsonResponse('Templates list', []) },
+        },
+        post: {
+          tags: ['Scheduler'],
+          summary: 'Create a reusable content template',
+          requestBody: jsonRequestBody('CreateTemplateDto', {
+            name: 'Weekly Engineering Update',
+            contentType: 'WEEKLY_REPORT',
+            subjectTemplate: 'Weekly Report — {{ProjectName}}',
+            bodyTemplate: 'Highlights:\n{{Highlights}}',
+            variables: ['ProjectName', 'Highlights'],
+          }),
+          responses: { '201': jsonResponse('Template created', { id: 'tpl_1' }) },
+        },
+      },
+      '/api/scheduler/templates/{id}': {
+        patch: {
+          tags: ['Scheduler'],
+          summary: 'Update a content template',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('UpdateTemplateDto', { name: 'Updated Template' }),
+          responses: { '200': jsonResponse('Template updated', { id: 'tpl_1' }) },
+        },
+        delete: {
+          tags: ['Scheduler'],
+          summary: 'Delete a content template',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Template deleted', { deleted: true }) },
+        },
+      },
+      '/api/scheduler/destinations': {
+        get: {
+          tags: ['Scheduler'],
+          summary: 'List delivery destinations (Email groups, Teams channels, Dashboard)',
+          responses: { '200': jsonResponse('Destinations list', []) },
+        },
+        post: {
+          tags: ['Scheduler'],
+          summary: 'Create a delivery destination',
+          requestBody: jsonRequestBody('CreateDestinationDto', {
+            name: 'Engineering Management Email Group',
+            channelType: 'EMAIL',
+            emailRecipients: ['pm@engops.internal'],
+          }),
+          responses: { '201': jsonResponse('Destination created', { id: 'dest_1' }) },
+        },
+      },
+      '/api/scheduler/destinations/{id}': {
+        patch: {
+          tags: ['Scheduler'],
+          summary: 'Update a delivery destination',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('UpdateDestinationDto', { isActive: true }),
+          responses: { '200': jsonResponse('Destination updated', { id: 'dest_1' }) },
+        },
+        delete: {
+          tags: ['Scheduler'],
+          summary: 'Delete a delivery destination',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Destination deleted', { deleted: true }) },
+        },
+      },
+      '/api/scheduler/schedules': {
+        post: {
+          tags: ['Scheduler'],
+          summary: 'Create a one-time or recurring delivery schedule',
+          requestBody: jsonRequestBody('CreateScheduleDto', {
+            title: 'Friday Engineering Summary',
+            contentType: 'WEEKLY_REPORT',
+            subject: 'Weekly Report — ENG-OPS',
+            body: 'Summary of completed work and blockers.',
+            destinationIds: ['dest_1'],
+            frequency: 'WEEKLY',
+            timezone: 'Asia/Kolkata',
+            runAt: '2026-12-25T11:30:00.000Z',
+            weekdays: [5],
+            timeOfDay: '17:00',
+          }),
+          responses: { '201': jsonResponse('Schedule created', { id: 'sch_1' }), '400': error400 },
+        },
+      },
+      '/api/scheduler/schedules/{id}': {
+        patch: {
+          tags: ['Scheduler'],
+          summary: 'Update a schedule',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('UpdateScheduleDto', { status: 'PAUSED' }),
+          responses: { '200': jsonResponse('Schedule updated', { id: 'sch_1' }) },
+        },
+        delete: {
+          tags: ['Scheduler'],
+          summary: 'Delete a schedule',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Schedule deleted', { deleted: true }) },
+        },
+      },
+      '/api/scheduler/schedules/{id}/pause': {
+        post: {
+          tags: ['Scheduler'],
+          summary: 'Pause a schedule',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Schedule paused', { status: 'PAUSED' }) },
+        },
+      },
+      '/api/scheduler/schedules/{id}/resume': {
+        post: {
+          tags: ['Scheduler'],
+          summary: 'Resume a paused schedule',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Schedule resumed', { status: 'ACTIVE' }) },
+        },
+      },
+      '/api/scheduler/schedules/{id}/skip-next': {
+        post: {
+          tags: ['Scheduler'],
+          summary: 'Skip the next occurrence of a recurring schedule',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Next occurrence skipped', { id: 'sch_1' }) },
+        },
+      },
+      '/api/scheduler/schedules/{id}/duplicate': {
+        post: {
+          tags: ['Scheduler'],
+          summary: 'Duplicate a schedule as a draft',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '201': jsonResponse('Schedule duplicated', { id: 'sch_2' }) },
+        },
+      },
+      '/api/scheduler/schedules/{id}/run-now': {
+        post: {
+          tags: ['Scheduler'],
+          summary: 'Trigger an immediate delivery execution for a schedule',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '201': jsonResponse('Delivery executed', { status: 'SENT' }) },
+        },
+      },
+      '/api/scheduler/deliveries/trigger': {
+        post: {
+          tags: ['Scheduler'],
+          summary: 'Send an ad-hoc delivery immediately (or queue for approval)',
+          requestBody: jsonRequestBody('TriggerDeliveryDto', {
+            title: 'Production Deployment Notice',
+            contentType: 'ANNOUNCEMENT',
+            subject: '[PROD] Release v1.2 Deployed',
+            body: 'Deployment completed successfully.',
+            destinationIds: ['dest_1'],
+          }),
+          responses: { '201': jsonResponse('Delivery triggered', { id: 'exec_1', status: 'SENT' }) },
+        },
+      },
+      '/api/scheduler/deliveries/{id}/approve': {
+        post: {
+          tags: ['Scheduler'],
+          summary: 'Approve and dispatch an execution awaiting approval',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Delivery approved & dispatched', { status: 'SENT' }) },
+        },
+      },
+      '/api/scheduler/deliveries/{id}/retry': {
+        post: {
+          tags: ['Scheduler'],
+          summary: 'Retry failed destination attempts for an execution',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Delivery retried', { status: 'SENT' }) },
+        },
+      },
+      '/api/scheduler/deliveries/{id}/cancel': {
+        post: {
+          tags: ['Scheduler'],
+          summary: 'Cancel a queued or pending delivery execution',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Delivery cancelled', { status: 'CANCELLED' }) },
+        },
+      },
+      '/api/scheduler/rules': {
+        post: {
+          tags: ['Scheduler'],
+          summary: 'Create an event-triggered automation rule with conditions',
+          requestBody: jsonRequestBody('CreateAutomationRuleDto', {
+            name: 'Production Deployment Failure Alert',
+            eventType: 'DEPLOYMENT_FAILED',
+            conditions: { environment: 'production', onlyOnFailure: true },
+            contentType: 'DEPLOYMENT_NOTIFICATION',
+            subjectTemplate: '[ALERT] {{ProjectName}} Deployment Failed ({{Environment}})',
+            bodyTemplate: 'Branch {{branch}} failed deployment. Error: {{error}}',
+            destinationIds: ['dest_1'],
+          }),
+          responses: { '201': jsonResponse('Rule created', { id: 'rule_1' }) },
+        },
+      },
+      '/api/scheduler/rules/{id}': {
+        patch: {
+          tags: ['Scheduler'],
+          summary: 'Update or toggle an automation rule',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('UpdateAutomationRuleDto', { isActive: false }),
+          responses: { '200': jsonResponse('Rule updated', { id: 'rule_1' }) },
+        },
+        delete: {
+          tags: ['Scheduler'],
+          summary: 'Delete an automation rule',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Rule deleted', { deleted: true }) },
+        },
+      },
+      '/api/scheduler/events/trigger': {
+        post: {
+          tags: ['Scheduler'],
+          summary: 'Emit or simulate an engineering event to evaluate matching automation rules',
+          requestBody: jsonRequestBody('TriggerAutomationEventDto', {
+            eventType: 'PR_MERGED',
+            context: { ProjectName: 'ENG-OPS', branch: 'main', prTitle: 'Add Scheduler' },
+          }),
+          responses: { '201': jsonResponse('Event evaluated', { matchedRules: 1, executions: [] }) },
         },
       },
     },

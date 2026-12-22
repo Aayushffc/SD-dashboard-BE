@@ -1,7 +1,11 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../database/prisma.service.js';
-import type { GenerateTicketsDto, LinkAiContextDto } from './dto/ai.dto.js';
+import type {
+  GenerateMomDto,
+  GenerateTicketsDto,
+  LinkAiContextDto,
+} from './dto/ai.dto.js';
 
 const GITHUB_HEADERS: Record<string, string> = {
   Accept: 'application/vnd.github+json',
@@ -649,6 +653,158 @@ export class AiService {
           : null,
         existingWorkItemsChecked: azureItems.length,
       },
+    };
+  }
+
+  async generateMomFromTranscript(dto: GenerateMomDto) {
+    const groqKey = this.configService.get<string>('integrations.groqApiKey')?.trim();
+    const groqModel =
+      this.configService.get<string>('integrations.groqModel')?.trim() ||
+      'openai/gpt-oss-120b';
+
+    if (!groqKey) {
+      throw new BadRequestException(
+        'GROQ_API_KEY is not configured on the backend server.',
+      );
+    }
+
+    const project = dto.projectId
+      ? await this.prisma.project.findUnique({
+          where: { id: dto.projectId },
+          include: {
+            repositories: { select: { fullName: true, description: true } },
+            documents: {
+              take: 5,
+              orderBy: { updatedAt: 'desc' },
+              select: { title: true, content: true },
+            },
+            azureWorkItems: {
+              take: 15,
+              orderBy: { updatedAt: 'desc' },
+              select: { externalId: true, title: true, workItemType: true, state: true },
+            },
+          },
+        })
+      : null;
+
+    const contextBlock = project
+      ? [
+          `Project: ${project.name} (${project.code})`,
+          project.description ? `Description: ${project.description}` : '',
+          project.techStack ? `Tech Stack: ${project.techStack}` : '',
+          project.repositories.length
+            ? `Repositories: ${project.repositories.map((r) => r.fullName).join(', ')}`
+            : '',
+          project.documents.length
+            ? `Project Docs:\n${project.documents
+                .map((d) => `- ${d.title}: ${d.content.slice(0, 600)}`)
+                .join('\n')}`
+            : '',
+          project.azureWorkItems.length
+            ? `Recent Work Items:\n${project.azureWorkItems
+                .map((w) => `- #${w.externalId} [${w.workItemType}/${w.state}] ${w.title}`)
+                .join('\n')}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n')
+      : 'No specific project selected (general engineering meeting).';
+
+    const dateStr = dto.meetingDate || new Date().toISOString().slice(0, 10);
+
+    const systemPrompt = [
+      'You are an expert Engineering Operations assistant generating detailed, accurate Minutes of Meeting (MOM) from raw meeting transcripts.',
+      'Use the provided project context (repositories, docs, work items) to accurately spell technical modules, APIs, and ticket references.',
+      'Return ONLY valid JSON with these exact keys:',
+      '{',
+      '  "subject": string,',
+      '  "meetingTitle": string,',
+      '  "attendees": string[],',
+      '  "executiveSummary": string,',
+      '  "discussionPoints": string[],',
+      '  "decisions": string[],',
+      '  "actionItems": [{ "owner": string, "task": string, "dueDate": string }],',
+      '  "risksAndBlockers": string[],',
+      '  "markdownBody": string',
+      '}',
+      'Make "markdownBody" thorough, well-structured with headings, bullet lists, decisions, and a clean Action Items list ready for Email and Microsoft Teams.',
+    ].join('\n');
+
+    const userPrompt = [
+      `Meeting Title Hint: ${dto.meetingTitle || 'Infer from transcript'}`,
+      `Meeting Date: ${dateStr}`,
+      '',
+      '=== PROJECT CONTEXT ===',
+      contextBlock,
+      '',
+      '=== MEETING TRANSCRIPT ===',
+      dto.transcript,
+    ].join('\n');
+
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${groqKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: groqModel,
+        temperature: 0.2,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new BadRequestException(
+        `Groq API error (${res.status}): ${errText.slice(0, 200)}`,
+      );
+    }
+
+    const json = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const rawContent = json.choices?.[0]?.message?.content ?? '';
+    let parsed: {
+      subject?: string;
+      meetingTitle?: string;
+      attendees?: string[];
+      executiveSummary?: string;
+      discussionPoints?: string[];
+      decisions?: string[];
+      actionItems?: Array<{ owner?: string; task?: string; dueDate?: string }>;
+      risksAndBlockers?: string[];
+      markdownBody?: string;
+    };
+    try {
+      parsed = JSON.parse(rawContent);
+    } catch {
+      throw new BadRequestException('AI returned invalid JSON for MOM generation.');
+    }
+
+    return {
+      model: groqModel,
+      projectId: project?.id ?? null,
+      projectName: project?.name ?? null,
+      subject:
+        parsed.subject?.trim() ||
+        `${project ? `${project.name} – ` : ''}${parsed.meetingTitle || dto.meetingTitle || 'Engineering Sync'} – MOM (${dateStr})`,
+      meetingTitle: parsed.meetingTitle?.trim() || dto.meetingTitle || 'Engineering Sync',
+      attendees: parsed.attendees ?? [],
+      executiveSummary: parsed.executiveSummary ?? '',
+      discussionPoints: parsed.discussionPoints ?? [],
+      decisions: parsed.decisions ?? [],
+      actionItems: (parsed.actionItems ?? []).map((a) => ({
+        owner: a.owner ?? 'Unassigned',
+        task: a.task ?? '',
+        dueDate: a.dueDate ?? 'TBD',
+      })),
+      risksAndBlockers: parsed.risksAndBlockers ?? [],
+      markdownBody: parsed.markdownBody ?? parsed.executiveSummary ?? '',
     };
   }
 }

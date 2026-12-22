@@ -3,6 +3,8 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import { Roles } from '../../common/decorators/roles.decorator.js';
 import type { RequestUser } from '../../common/interfaces/request-user.interface.js';
 import {
+  type GenerateMomDto,
+  generateMomSchema,
   type GenerateTicketsDto,
   generateTicketsSchema,
   type LinkAiContextDto,
@@ -34,5 +36,12 @@ export class AiController {
     @Body({ schema: generateTicketsSchema }) body: GenerateTicketsDto,
   ) {
     return this.aiService.generateTickets(user.id, body);
+  }
+
+  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @Post('generate-mom')
+  @HttpCode(200)
+  generateMom(@Body({ schema: generateMomSchema }) body: GenerateMomDto) {
+    return this.aiService.generateMomFromTranscript(body);
   }
 }

@@ -34,9 +34,9 @@ async function main() {
   // 2. Seed Users across RBAC roles
   const admin = await prisma.user.upsert({
     where: { email: "admin@engops.local" },
-    update: {},
+    update: { name: "Admin" },
     create: {
-      name: "Aarav Mehta",
+      name: "Admin",
       email: "admin@engops.local",
       passwordHash: defaultPasswordHash,
       role: "ADMIN",
@@ -49,9 +49,9 @@ async function main() {
 
   const pm = await prisma.user.upsert({
     where: { email: "pm@engops.local" },
-    update: {},
+    update: { name: "Project Manager" },
     create: {
-      name: "Priya Nair",
+      name: "Project Manager",
       email: "pm@engops.local",
       passwordHash: defaultPasswordHash,
       role: "PROJECT_MANAGER",
@@ -64,9 +64,9 @@ async function main() {
 
   const engineer = await prisma.user.upsert({
     where: { email: "engineer@engops.local" },
-    update: {},
+    update: { name: "Team Member" },
     create: {
-      name: "Rohan Kapoor",
+      name: "Team Member",
       email: "engineer@engops.local",
       passwordHash: defaultPasswordHash,
       role: "TEAM_MEMBER",
@@ -79,9 +79,9 @@ async function main() {
 
   await prisma.user.upsert({
     where: { email: "viewer@engops.local" },
-    update: {},
+    update: { name: "Viewer" },
     create: {
-      name: "Neha Sharma",
+      name: "Viewer",
       email: "viewer@engops.local",
       passwordHash: defaultPasswordHash,
       role: "VIEWER",
@@ -914,25 +914,141 @@ async function main() {
     });
   }
 
-  // 9. Seed Initial Documentation
+  // 9. Seed Initial Operational Project (Engineering Operations Platform)
+  const engOpsProject = await prisma.project.upsert({
+    where: { code: "ENG-OPS" },
+    update: {
+      name: "Engineering Operations Platform",
+      description:
+        "Centralized SDLC operations platform connecting: (1) Centralized Engineering Dashboard, (2) Scheduling & Automated Delivery (MOM, Email, Teams), (3) Release Notes Generation (Dev/Staging/Prod), (4) Context-Grounded Requirement-to-Ticket AI (Multi-repo + Docs + Azure Boards), and (5) Automated Testing & QA/Security Reporting.",
+      status: "ACTIVE",
+      techStack:
+        "Next.js 16 (Vercel), React 19, TypeScript, Tailwind CSS, NestJS 12 (Render), Prisma 7, PostgreSQL (Neon), Groq AI (openai/gpt-oss-120b), GitHub OAuth & Actions, Azure DevOps",
+      ownerId: admin.id,
+    },
+    create: {
+      code: "ENG-OPS",
+      name: "Engineering Operations Platform",
+      description:
+        "Centralized SDLC operations platform connecting: (1) Centralized Engineering Dashboard, (2) Scheduling & Automated Delivery (MOM, Email, Teams), (3) Release Notes Generation (Dev/Staging/Prod), (4) Context-Grounded Requirement-to-Ticket AI (Multi-repo + Docs + Azure Boards), and (5) Automated Testing & QA/Security Reporting.",
+      status: "ACTIVE",
+      techStack:
+        "Next.js 16 (Vercel), React 19, TypeScript, Tailwind CSS, NestJS 12 (Render), Prisma 7, PostgreSQL (Neon), Groq AI (openai/gpt-oss-120b), GitHub OAuth & Actions, Azure DevOps",
+      ownerId: admin.id,
+    },
+  });
+
+  // 9a. Seed Structured Documentation linked to ENG-OPS
   const docsSeed = [
     {
-      title: "Engineering Operations Platform — Product Vision",
+      title: "Engineering Operations Platform — 5 Core Pillars & Lifecycle",
       slug: "product-vision-overview",
       category: "PRODUCT_OVERVIEW" as const,
-      content:
-        "# Product Vision\n\nThe Engineering Operations Platform unifies project management, repository monitoring, workflow automation, AI project intelligence, automated QA, and operational reporting.\n\n## Core Principle\nIntegrate with GitHub, GitLab, Azure Boards, and Microsoft Teams rather than replacing them.",
-      version: 1,
+      content: [
+        "# Engineering Operations Platform — Core Vision",
+        "",
+        "Connects the entire software development lifecycle—from requirement planning to development, testing, release, communication, and monitoring—inside one unified workspace.",
+        "",
+        "## Five Core Pillars",
+        "1. **Scheduling & Automated Delivery** — Recurring updates, MOM distribution, Email & Microsoft Teams channels, templates, Redis/BullMQ jobs, and future visual workflow builder.",
+        "2. **Release Notes Generation & Posting** — GitHub/GitLab PR & commit monitoring with environment-specific release notes (Development, Staging, Production), AI categorization, and human approval.",
+        "3. **Requirement-to-Ticket Automation** — Multi-repo (BE + FE + DB) and docs context-grounded AI breakdown, duplicate detection, inline human review, CSV export, and Azure Boards sync.",
+        "4. **Testing & QA Automation** — Ticket-driven QA on `Ready for QA` across Playwright, API tests, Jest/Vitest, Appium/Maestro, k6, and security scanners (Semgrep, Trivy, Gitleaks, OSV Scanner).",
+        "5. **Centralized Engineering Dashboard** — Company-wide overview, per-project workspaces, automation/QA/release dashboards, and cross-project engineering insights.",
+        "",
+        "## End-to-End Lifecycle",
+        "Requirement Submitted -> AI Analyzes & Drafts Tickets -> Development & PR Merge -> Automated QA -> Environment Release Notes -> Scheduled Teams/Email Communication -> Centralized Dashboard.",
+      ].join("\n"),
+      version: 2,
+      projectId: engOpsProject.id,
       moduleId: moduleMap["MOD-E"].id,
       authorId: pm.id,
     },
     {
-      title: "Phase 0 Database & Storage Abstraction Guide",
+      title: "Platform Technical Architecture & Live Deployment",
+      slug: "platform-architecture-stack",
+      category: "PLATFORM_ARCHITECTURE" as const,
+      content: [
+        "# Technical Architecture",
+        "",
+        "## Live Stack",
+        "- **Frontend (`SD-Dashboard`):** Next.js 16 App Router, React 19, TypeScript, Tailwind CSS v4, shadcn/ui, Auth.js v5 — deployed on **Vercel** (`https://sd-dashboard-neon.vercel.app`).",
+        "- **Backend (`SD-dashboard-BE`):** NestJS 12 ESM, TypeScript, Zod v4 DTO validation, Scalar API docs (`/docs`), Prisma 7 (`@prisma/adapter-pg`) — deployed on **Render** (`https://sd-dashboard-be.onrender.com`).",
+        "- **Database:** Neon PostgreSQL (`sdd`).",
+        "- **AI Provider:** Groq Chat Completions (`openai/gpt-oss-120b`) for multi-repo ticket generation & Azure Boards CSV export.",
+        "",
+        "## Planned Infrastructure",
+        "- **Background Queues:** Redis + BullMQ for scheduled delivery, webhooks, and QA runners.",
+        "- **Messaging:** Microsoft Graph API (Teams) + transactional Email provider.",
+        "- **Storage & Observability:** AWS S3 adapter, CloudWatch, and OpenTelemetry.",
+      ].join("\n"),
+      version: 1,
+      projectId: engOpsProject.id,
+      moduleId: moduleMap["MOD-E"].id,
+      authorId: admin.id,
+    },
+    {
+      title: "Recommended Implementation Order & Release Plan (R1–R5)",
+      slug: "implementation-roadmap-order",
+      category: "MODULE_SPECIFICATIONS" as const,
+      content: [
+        "# Recommended Implementation Order",
+        "",
+        "1. **Dashboard Foundation (R1):** Auth, RBAC, projects, modules/roadmap graph, GitHub + Azure DevOps connections, and AI CSV generator.",
+        "2. **Scheduling & Delivery (R2):** Scheduled emails, Microsoft Teams notifications, MOM distribution, and execution logs.",
+        "3. **Release Management (R2):** GitHub/GitLab PR monitoring, environment-specific release notes (Dev / Staging / Prod), and human approval.",
+        "4. **Requirement-to-Ticket AI (R3):** Persistent codebase indexing across BE/FE/DB, duplicate checks, and direct Azure Boards creation.",
+        "5. **Testing & QA Automation (R4–R5):** Ticket-driven Playwright/API/unit/mobile/k6 execution, security scans, and QA reports.",
+        "",
+        "## Future Capabilities",
+        "- AI PR Reviewer, AI Documentation, Deployment Monitor, Environment Manager, Incident Management, Technical Debt Tracker, AI Development Assistant, Workflow Templates.",
+      ].join("\n"),
+      version: 1,
+      projectId: engOpsProject.id,
+      moduleId: moduleMap["MOD-E"].id,
+      authorId: pm.id,
+    },
+    {
+      title: "Integrations Guide — GitHub, Azure DevOps & Groq AI",
+      slug: "integrations-github-azure-ai",
+      category: "INTEGRATION_DOCUMENTATION" as const,
+      content: [
+        "# Integrations Guide",
+        "",
+        "## GitHub (`/github`)",
+        "- Supports **GitHub OAuth** and a per-user **Org PAT Fallback** (for organizations that restrict unapproved OAuth apps).",
+        "- Imports `README.md`, `docs/` markdown files, pull requests, workflow runs, and branches.",
+        "- Supports triggering `workflow_dispatch` workflows with branch/input parameters and re-running jobs.",
+        "",
+        "## Azure DevOps (`/azure-devops`)",
+        "- Discovers all projects inside an organization (`MechlinTechno`) and runs background import jobs with live polling.",
+        "- Syncs work items, Azure Git repositories, pipelines, sprints, and project summary briefs.",
+        "",
+        "## AI Ticket Generator (`/ai`)",
+        "- Connects one or more GitHub repositories (e.g., Backend + Frontend) + project docs + Azure Boards items.",
+        "- Generates structured tickets with inline edit/review and exports an Azure Boards-ready CSV.",
+      ].join("\n"),
+      version: 1,
+      projectId: engOpsProject.id,
+      moduleId: moduleMap["MOD-C"].id,
+      authorId: engineer.id,
+    },
+    {
+      title: "Database Schema & Storage Design",
       slug: "phase-0-database-storage",
       category: "DATABASE_DESIGN" as const,
-      content:
-        "# Database & Storage\n\nPhase 0 uses PostgreSQL with Prisma ORM. File attachments route through `getStorageAdapter()` so AWS S3 can be introduced in later releases without refactoring application routes.",
-      version: 1,
+      content: [
+        "# Database & Storage",
+        "",
+        "Uses PostgreSQL (Neon `sdd`) with Prisma ORM v7 (`@prisma/adapter-pg`).",
+        "",
+        "## Core Models",
+        "- **Auth & Users:** `User`, `Account` (stores `github-oauth` and `github-pat` tokens server-side).",
+        "- **Planning:** `PlatformModule`, `Submodule`, `Release`, `Milestone`, `Requirement`, `Task`, `Decision`, `Idea`, `WorkflowProcess`, `ActivityLog`.",
+        "- **Operations:** `Project`, `RepositoryConnection`, `GitHubWorkflowRun`, `GitHubPullRequest`, `AzureDevOpsConnection`, `AzureWorkItem`, `Document`, `DocumentRevision`.",
+      ].join("\n"),
+      version: 2,
+      projectId: engOpsProject.id,
       moduleId: moduleMap["MOD-E"].id,
       authorId: admin.id,
     },
@@ -941,7 +1057,14 @@ async function main() {
   for (const doc of docsSeed) {
     await prisma.document.upsert({
       where: { slug: doc.slug },
-      update: {},
+      update: {
+        title: doc.title,
+        category: doc.category,
+        content: doc.content,
+        version: doc.version,
+        projectId: doc.projectId,
+        moduleId: doc.moduleId,
+      },
       create: doc,
     });
   }
@@ -1014,19 +1137,13 @@ async function main() {
     }
   }
 
-  // 9c. Seed Initial Operational Project
-  await prisma.project.upsert({
-    where: { code: "ENG-OPS" },
-    update: {},
-    create: {
-      code: "ENG-OPS",
-      name: "Engineering Operations Platform",
-      description:
-        "Central operational layer integrating GitHub, Azure DevOps, Teams, automated QA, and project AI.",
-      status: "ACTIVE",
-      techStack: "Next.js, TypeScript, Prisma, PostgreSQL, NestJS",
-      ownerId: admin.id,
+  // 9c. Link unlinked platform repos if present
+  await prisma.repositoryConnection.updateMany({
+    where: {
+      projectId: null,
+      fullName: { in: ["Aayushffc/SD-Dashboard", "Aayushffc/SD-dashboard-BE"] },
     },
+    data: { projectId: engOpsProject.id },
   });
 
   // 10. Seed Activity Timeline (only if empty)
@@ -1080,6 +1197,188 @@ async function main() {
           actorId: engineer.id,
         },
       ],
+    });
+  }
+
+  // ============================================================================
+  // 8b. Scheduling & Automated Delivery Starter Templates & Destinations
+  // ============================================================================
+  const starterTemplates = [
+    {
+      slug: "daily-engineering-update",
+      name: "Daily Engineering Update",
+      description: "Daily standup summary covering completed work, next steps, and blockers.",
+      contentType: "DAILY_UPDATE" as const,
+      subjectTemplate: "[{{ProjectName}}] Daily Engineering Update — {{Date}}",
+      bodyTemplate: [
+        "# Daily Engineering Update: {{ProjectName}}",
+        "**Date:** {{Date}}",
+        "",
+        "## Completed Today",
+        "{{CompletedWork}}",
+        "",
+        "## Next Steps",
+        "{{NextSteps}}",
+        "",
+        "## Blockers & Risks",
+        "{{Blockers}}",
+      ].join("\n"),
+      variables: ["ProjectName", "Date", "CompletedWork", "NextSteps", "Blockers"],
+      isSystem: true,
+    },
+    {
+      slug: "weekly-project-report",
+      name: "Weekly Project Report",
+      description: "Weekly executive & engineering summary with progress, pending items, and risks.",
+      contentType: "WEEKLY_REPORT" as const,
+      subjectTemplate: "Weekly Engineering Report — {{ProjectName}} ({{WeekRange}})",
+      bodyTemplate: [
+        "# Weekly Engineering Report: {{ProjectName}}",
+        "**Reporting Period:** {{WeekRange}}",
+        "**Lead:** {{OwnerName}}",
+        "",
+        "## Highlights & Delivered Work",
+        "{{Highlights}}",
+        "",
+        "## In Progress / Pending",
+        "{{PendingWork}}",
+        "",
+        "## Risks & Decisions Needed",
+        "{{Risks}}",
+      ].join("\n"),
+      variables: ["ProjectName", "WeekRange", "OwnerName", "Highlights", "PendingWork", "Risks"],
+      isSystem: true,
+    },
+    {
+      slug: "mom-template",
+      name: "Meeting Minutes (MOM)",
+      description: "Structured meeting minutes with attendees, discussion summary, decisions, and action items.",
+      contentType: "MOM" as const,
+      subjectTemplate: "{{ProjectName}} – {{MeetingTitle}} – MOM ({{Date}})",
+      bodyTemplate: [
+        "# Meeting Minutes: {{MeetingTitle}}",
+        "**Project:** {{ProjectName}} | **Date:** {{Date}}",
+        "**Attendees:** {{Attendees}}",
+        "",
+        "## Agenda & Discussion Summary",
+        "{{DiscussionSummary}}",
+        "",
+        "## Key Decisions",
+        "{{Decisions}}",
+        "",
+        "## Action Items",
+        "{{ActionItems}}",
+      ].join("\n"),
+      variables: [
+        "ProjectName",
+        "MeetingTitle",
+        "Date",
+        "Attendees",
+        "DiscussionSummary",
+        "Decisions",
+        "ActionItems",
+      ],
+      isSystem: true,
+    },
+    {
+      slug: "release-announcement",
+      name: "Release Announcement",
+      description: "Structured release announcement for Development, Staging, or Production environments.",
+      contentType: "RELEASE_NOTES" as const,
+      subjectTemplate: "[{{Environment}}] {{ProjectName}} Release {{Version}} Published",
+      bodyTemplate: [
+        "# {{ProjectName}} — {{Environment}} Release {{Version}}",
+        "",
+        "## New Features",
+        "{{Features}}",
+        "",
+        "## Bug Fixes & Improvements",
+        "{{Fixes}}",
+        "",
+        "## Deployment & Verification Notes",
+        "{{DeploymentNotes}}",
+      ].join("\n"),
+      variables: ["ProjectName", "Environment", "Version", "Features", "Fixes", "DeploymentNotes"],
+      isSystem: true,
+    },
+    {
+      slug: "qa-report-notification",
+      name: "QA Report Notification",
+      description: "Automated QA execution summary with pass/fail counts and failed test cases.",
+      contentType: "QA_REPORT" as const,
+      subjectTemplate: "QA Execution Report — {{ProjectName}} ({{Status}})",
+      bodyTemplate: [
+        "# QA Execution Report: {{ProjectName}}",
+        "**Status:** {{Status}} | **Passed:** {{PassedCount}} | **Failed:** {{FailedCount}}",
+        "",
+        "## Summary",
+        "{{Summary}}",
+        "",
+        "## Failed Test Cases & Next Steps",
+        "{{FailedDetails}}",
+      ].join("\n"),
+      variables: ["ProjectName", "Status", "PassedCount", "FailedCount", "Summary", "FailedDetails"],
+      isSystem: true,
+    },
+    {
+      slug: "security-report-notification",
+      name: "Security Report Notification",
+      description: "Vulnerability & dependency scan summary for restricted security channels and leads.",
+      contentType: "SECURITY_REPORT" as const,
+      subjectTemplate: "[SECURITY] {{ProjectName}} Scan Summary — {{SeveritySummary}}",
+      bodyTemplate: [
+        "# Security Scan Report: {{ProjectName}}",
+        "**Scanner:** {{ScannerName}} | **Severity Summary:** {{SeveritySummary}}",
+        "",
+        "## Findings Overview",
+        "{{FindingsOverview}}",
+        "",
+        "## Recommended Remediation",
+        "{{RemediationSteps}}",
+      ].join("\n"),
+      variables: [
+        "ProjectName",
+        "ScannerName",
+        "SeveritySummary",
+        "FindingsOverview",
+        "RemediationSteps",
+      ],
+      isSystem: true,
+    },
+  ];
+
+  for (const tpl of starterTemplates) {
+    await prisma.contentTemplate.upsert({
+      where: { slug: tpl.slug },
+      update: {
+        name: tpl.name,
+        description: tpl.description,
+        contentType: tpl.contentType,
+        subjectTemplate: tpl.subjectTemplate,
+        bodyTemplate: tpl.bodyTemplate,
+        variables: tpl.variables,
+        isSystem: tpl.isSystem,
+      },
+      create: {
+        ...tpl,
+        createdById: admin.id,
+      },
+    });
+  }
+
+  const existingDashboardDest = await prisma.deliveryDestination.findFirst({
+    where: { channelType: "DASHBOARD", isDefault: true },
+  });
+  if (!existingDashboardDest) {
+    await prisma.deliveryDestination.create({
+      data: {
+        name: "Internal Dashboard Communication Log",
+        description: "Permanent internal communication record visible in the Engineering Operations Hub.",
+        channelType: "DASHBOARD",
+        isDefault: true,
+        isActive: true,
+        createdById: admin.id,
+      },
     });
   }
 
