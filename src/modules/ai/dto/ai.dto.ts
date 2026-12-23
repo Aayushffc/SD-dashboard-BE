@@ -1,5 +1,11 @@
 import { z } from 'zod';
 
+export const attachedFileSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  mimeType: z.string().trim().max(160).optional().default('text/plain'),
+  content: z.string().min(1).max(40000),
+});
+
 export const linkAiContextSchema = z.object({
   projectId: z.string().min(1),
   repositoryId: z.string().optional().nullable(),
@@ -7,36 +13,54 @@ export const linkAiContextSchema = z.object({
   azureConnectionId: z.string().optional().nullable(),
 });
 
-export const generateTicketsSchema = z.object({
-  requirement: z
-    .string()
-    .trim()
-    .min(5, 'Describe the feature or requirement (min 5 chars)')
-    .max(5000),
-  projectId: z.string().optional().nullable(),
-  repositoryId: z.string().optional().nullable(),
-  repositoryIds: z.array(z.string().min(1)).max(6).optional(),
-  azureConnectionId: z.string().optional().nullable(),
-  includeCodeContext: z.boolean().optional().default(true),
-  includeDocsContext: z.boolean().optional().default(true),
-  includeAzureContext: z.boolean().optional().default(true),
-  ticketGranularity: z
-    .enum(['balanced', 'detailed', 'high_level'])
-    .optional()
-    .default('balanced'),
-});
+export const generateTicketsSchema = z
+  .object({
+    requirement: z.string().trim().max(8000).optional().default(''),
+    projectId: z.string().optional().nullable(),
+    repositoryId: z.string().optional().nullable(),
+    repositoryIds: z.array(z.string().min(1)).max(6).optional(),
+    azureConnectionId: z.string().optional().nullable(),
+    includeCodeContext: z.boolean().optional().default(true),
+    includeDocsContext: z.boolean().optional().default(true),
+    includeAzureContext: z.boolean().optional().default(true),
+    ticketGranularity: z
+      .enum(['balanced', 'detailed', 'high_level'])
+      .optional()
+      .default('balanced'),
+    attachedFiles: z.array(attachedFileSchema).max(8).optional().default([]),
+  })
+  .superRefine((data, ctx) => {
+    if (data.requirement.trim().length < 5 && data.attachedFiles.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['requirement'],
+        message: 'Describe the feature or attach at least one file (min 5 chars).',
+      });
+    }
+  });
 
-export const generateMomSchema = z.object({
-  transcript: z
-    .string()
-    .trim()
-    .min(20, 'Paste the meeting transcript (min 20 chars)')
-    .max(25000),
-  projectId: z.string().optional().nullable(),
-  meetingTitle: z.string().trim().max(160).optional().nullable(),
-  meetingDate: z.string().trim().max(40).optional().nullable(),
-});
+export const generateMomSchema = z
+  .object({
+    transcript: z.string().trim().max(40000).optional().default(''),
+    projectId: z.string().optional().nullable(),
+    meetingTitle: z.string().trim().max(160).optional().nullable(),
+    meetingDate: z.string().trim().max(40).optional().nullable(),
+    attachedFiles: z.array(attachedFileSchema).max(8).optional().default([]),
+  })
+  .superRefine((data, ctx) => {
+    const combinedLen =
+      data.transcript.trim().length +
+      data.attachedFiles.reduce((sum, f) => sum + f.content.trim().length, 0);
+    if (combinedLen < 20) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['transcript'],
+        message: 'Paste a meeting transcript or attach a transcript file (min 20 chars).',
+      });
+    }
+  });
 
+export type AttachedFileDto = z.infer<typeof attachedFileSchema>;
 export type LinkAiContextDto = z.infer<typeof linkAiContextSchema>;
 export type GenerateTicketsDto = z.infer<typeof generateTicketsSchema>;
 export type GenerateMomDto = z.infer<typeof generateMomSchema>;

@@ -1,5 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import mammoth from 'mammoth';
+import { extractText as extractPdfText } from 'unpdf';
 import { PrismaService } from '../../database/prisma.service.js';
 import type {
   GenerateMomDto,
@@ -12,10 +14,13 @@ const GITHUB_HEADERS: Record<string, string> = {
   'User-Agent': 'Engineering-Operations-Hub',
 };
 
+export type TicketLayer = 'FE' | 'BE' | 'QA' | 'General';
+
 export interface GeneratedTicketItem {
   ref: string;
   parentRef: string;
   workItemType: string;
+  layer: TicketLayer;
   title: string;
   description: string;
   acceptanceCriteria: string;
@@ -25,6 +30,43 @@ export interface GeneratedTicketItem {
   areaPath: string;
   iterationPath: string;
   relevantFiles: string[];
+}
+
+function normalizeTicketLayer(
+  rawLayer: unknown,
+  workItemType: string,
+  title: string,
+  tags: string,
+  relevantFiles: string[],
+): TicketLayer {
+  const upper = typeof rawLayer === 'string' ? rawLayer.trim().toUpperCase() : '';
+  if (upper === 'FE' || upper === 'FRONTEND') return 'FE';
+  if (upper === 'BE' || upper === 'BACKEND') return 'BE';
+  if (upper === 'QA' || upper === 'TESTING') return 'QA';
+  if (upper === 'GENERAL') return 'General';
+
+  const typeLower = workItemType.toLowerCase();
+  if (typeLower.includes('feature') || typeLower.includes('story') || typeLower.includes('epic')) {
+    return 'General';
+  }
+
+  const hay = `${title} ${tags} ${relevantFiles.join(' ')}`.toLowerCase();
+  if (/\b(qa|e2e|regression|playwright|vitest|test case)\b|\[qa\]/.test(hay)) return 'QA';
+  if (
+    /\b(be|backend|api|prisma|schema|controller|service|dto|migration|webhook|endpoint|sql|nest)\b|\[be\]|sd-dashboard-be/.test(
+      hay,
+    )
+  ) {
+    return 'BE';
+  }
+  if (
+    /\b(fe|frontend|ui|ux|component|page|modal|dialog|form|css|tailwind|react|next)\b|\[fe\]|src\/components|src\/app/.test(
+      hay,
+    )
+  ) {
+    return 'FE';
+  }
+  return 'General';
 }
 
 function escapeCsvCell(value: string): string {
@@ -39,6 +81,7 @@ function buildAzureCsv(tickets: GeneratedTicketItem[]): string {
   const headers = [
     'ID',
     'Work Item Type',
+    'Layer',
     'Title',
     'Description',
     'Acceptance Criteria',
@@ -55,6 +98,7 @@ function buildAzureCsv(tickets: GeneratedTicketItem[]): string {
   const rows = tickets.map((t) => [
     t.ref,
     t.workItemType,
+    t.layer,
     t.title,
     t.description,
     t.acceptanceCriteria,
@@ -111,6 +155,60 @@ function stripJsonFences(raw: string): string {
   const trimmed = raw.trim();
   const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   return fenced ? fenced[1].trim() : trimmed;
+}
+
+const TEXT_EXTENSIONS = new Set([
+  'txt',
+  'md',
+  'markdown',
+  'vtt',
+  'srt',
+  'csv',
+  'tsv',
+  'json',
+  'yaml',
+  'yml',
+  'xml',
+  'html',
+  'htm',
+  'log',
+  'ts',
+  'tsx',
+  'js',
+  'jsx',
+  'mjs',
+  'cjs',
+  'py',
+  'sql',
+  'prisma',
+  'sh',
+  'bash',
+  'env',
+  'toml',
+  'ini',
+  'conf',
+]);
+
+function cleanSubtitleTranscript(raw: string): string {
+  return raw
+    .replace(/^WEBVTT.*$/gim, '')
+    .replace(/^\d+\s*$/gm, '')
+    .replace(/^\d{2}:\d{2}(?::\d{2})?[.,]\d{3}\s*-->\s*\d{2}:\d{2}(?::\d{2})?[.,]\d{3}.*$/gm, '')
+    .replace(/<\/?v\s*([^>]*)>/gi, (_, speaker: string) =>
+      speaker.trim() ? `${speaker.trim()}: ` : '',
+    )
+    .replace(/<\/?[^>]+>/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export interface ExtractedAiFile {
+  name: string;
+  mimeType: string;
+  size: number;
+  charCount: number;
+  extractedText: string;
+  truncated: boolean;
 }
 
 @Injectable()
@@ -372,6 +470,80 @@ export class AiService {
     };
   }
 
+  async extractUploadedFiles(files: Express.Multer.File[]): Promise<{ files: ExtractedAiFile[] }> {
+    if (!files || files.length === 0) {
+      throw new BadRequestException('Please select at least one file to upload.');
+    }
+
+    const MAX_CHARS_PER_FILE = 30000;
+    const results: ExtractedAiFile[] = [];
+
+    for (const file of files) {
+      const name = file.originalname || 'untitled';
+      const ext = name.split('.').pop()?.toLowerCase() ?? '';
+      const mime = file.mimetype || 'application/octet-stream';
+
+      let rawText = '';
+
+      if (ext === 'pdf' || mime === 'application/pdf') {
+        try {
+          const parsed = await extractPdfText(new Uint8Array(file.buffer), {
+            mergePages: true,
+          });
+          rawText = Array.isArray(parsed.text) ? parsed.text.join('\n') : (parsed.text ?? '');
+        } catch {
+          throw new BadRequestException(`Failed to extract text from PDF "${name}".`);
+        }
+      } else if (
+        ext === 'docx' ||
+        mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      ) {
+        try {
+          const parsed = await mammoth.extractRawText({ buffer: file.buffer });
+          rawText = parsed.value ?? '';
+        } catch {
+          throw new BadRequestException(`Failed to extract text from Word file "${name}".`);
+        }
+      } else if (
+        TEXT_EXTENSIONS.has(ext) ||
+        mime.startsWith('text/') ||
+        mime === 'application/json' ||
+        mime === 'application/xml' ||
+        mime === 'application/csv'
+      ) {
+        rawText = file.buffer.toString('utf8');
+        if (ext === 'vtt' || ext === 'srt') {
+          rawText = cleanSubtitleTranscript(rawText);
+        }
+      } else {
+        throw new BadRequestException(
+          `Unsupported file format for "${name}". Supported formats: PDF, DOCX, TXT, MD, VTT, SRT, CSV, JSON, YAML, and source/log files.`,
+        );
+      }
+
+      const cleaned = rawText.replace(/\r\n/g, '\n').trim();
+      if (!cleaned) {
+        throw new BadRequestException(
+          `No readable text could be extracted from "${name}".`,
+        );
+      }
+
+      const truncated = cleaned.length > MAX_CHARS_PER_FILE;
+      const extractedText = truncated ? cleaned.slice(0, MAX_CHARS_PER_FILE) : cleaned;
+
+      results.push({
+        name,
+        mimeType: mime,
+        size: file.size,
+        charCount: extractedText.length,
+        extractedText,
+        truncated,
+      });
+    }
+
+    return { files: results };
+  }
+
   async generateTickets(userId: string, dto: GenerateTicketsDto) {
     const groqApiKey = this.configService.get<string>('integrations.groqApiKey')?.trim();
     const groqModel =
@@ -499,19 +671,47 @@ export class AiService {
       );
     }
 
+    const attachedFiles = dto.attachedFiles ?? [];
+    if (attachedFiles.length > 0) {
+      const perFileBudget = Math.max(
+        2500,
+        Math.floor(14000 / Math.max(1, attachedFiles.length)),
+      );
+      contextSections.push(
+        `### UPLOADED REFERENCE FILES (${attachedFiles.length} file(s)):\n${attachedFiles
+          .map(
+            (f) =>
+              `--- File: ${f.name} (${f.mimeType}) ---\n${f.content.slice(0, perFileBudget)}`,
+          )
+          .join('\n\n')}`,
+      );
+    }
+
     const granularityNote =
       dto.ticketGranularity === 'detailed'
-        ? 'Produce a comprehensive breakdown (1 Epic/Feature, User Stories, and granular Backend/Frontend/Database/QA Tasks: ~8-14 work items).'
+        ? 'Produce a comprehensive 3-tier breakdown: 1 Feature -> 2-3 User Stories -> separate granular BE Tasks, FE Tasks, and QA Tasks (~10-16 work items total).'
         : dto.ticketGranularity === 'high_level'
-        ? 'Produce a concise high-level breakdown (1 Feature and key User Stories: ~3-6 work items).'
-        : 'Produce a balanced engineering breakdown (Feature + User Stories + actionable implementation & QA Tasks: ~5-10 work items).';
+        ? 'Produce a concise 3-tier breakdown: 1 Feature -> 1-2 User Stories -> focused BE Task(s) and FE Task(s) (~4-7 work items total).'
+        : 'Produce a balanced 3-tier breakdown: 1 Feature -> 1-2 User Stories -> distinct BE Tasks, FE Tasks, and QA Task(s) (~6-11 work items total).';
 
     const defaultAreaPath = targetAzureConn?.azureProject || project?.name || 'Engineering';
 
     const systemPrompt = [
       'You are a Principal Software Architect and Technical Delivery Manager.',
-      'Analyze the provided repository code structure, documentation, and existing Azure Boards work items.',
+      'Analyze the provided repository code structure, documentation, uploaded files, and existing Azure Boards work items.',
       'Generate concrete, codebase-grounded engineering tickets ready for Azure DevOps CSV import.',
+      '',
+      'STRICT HIERARCHY RULES (User Story -> Feature -> Tasks):',
+      '1. Always output a clean 3-level hierarchy using `ref` and `parentRef`:',
+      '   - Level 1: `Feature` (`workItemType: "Feature"`, `parentRef: ""`, `layer: "General"`). If the input is a User Story or feature request, define the overarching Feature first.',
+      '   - Level 2: `User Story` (`workItemType: "User Story"`, `parentRef` set to the parent Feature `ref`, `layer: "General"`), written in user-outcome terms with clear Acceptance Criteria.',
+      '   - Level 3: `Task` (`workItemType: "Task"`, `parentRef` set to its parent User Story `ref`).',
+      '2. STRICT FE & BE TASK SEPARATION:',
+      '   - NEVER combine Frontend and Backend implementation inside a single Task.',
+      '   - Create dedicated Backend (`layer: "BE"`) Tasks for schema/Prisma changes, DTO validation, controllers, services, APIs, webhooks, and auth guards. Prefix title with "[BE] " and include "BE; backend" in `tags`.',
+      '   - Create dedicated Frontend (`layer: "FE"`) Tasks for Next.js pages, React components, forms, client state, actions/API wiring, and UI states. Prefix title with "[FE] " and include "FE; frontend" in `tags`.',
+      '   - When verification/testing is warranted, create separate QA (`layer: "QA"`) Tasks prefixed with "[QA] " and `tags` including "QA; testing".',
+      '3. Order `tickets` cleanly: each Feature followed by its User Stories, and each User Story followed by its BE Tasks, then FE Tasks, then QA Tasks.',
       granularityNote,
       'Always reference real file paths, modules, schemas, or services from the provided context whenever available.',
       'Warn if the requirement overlaps with existing Azure Boards tickets.',
@@ -525,23 +725,73 @@ export class AiService {
           {
             ref: 'T-1',
             parentRef: '',
-            workItemType: 'Feature | User Story | Task | Bug',
-            title: 'Clear imperative ticket title',
-            description: 'Technical implementation details referencing actual code/modules',
-            acceptanceCriteria: '- Given ... When ... Then ...',
+            workItemType: 'Feature',
+            layer: 'General',
+            title: 'Feature title',
+            description: 'High-level capability scope across FE and BE',
+            acceptanceCriteria: '- End-to-end capability acceptance criteria',
             priority: 2,
-            effort: 3,
-            tags: 'backend; api',
+            effort: 8,
+            tags: 'feature',
             areaPath: defaultAreaPath,
             iterationPath: defaultAreaPath,
-            relevantFiles: ['src/path/to/file.ts'],
+            relevantFiles: [],
+          },
+          {
+            ref: 'T-2',
+            parentRef: 'T-1',
+            workItemType: 'User Story',
+            layer: 'General',
+            title: 'As a user, I want ... so that ...',
+            description: 'User story scope and functional flow',
+            acceptanceCriteria: '- Given ... When ... Then ...',
+            priority: 2,
+            effort: 5,
+            tags: 'user-story',
+            areaPath: defaultAreaPath,
+            iterationPath: defaultAreaPath,
+            relevantFiles: [],
+          },
+          {
+            ref: 'T-3',
+            parentRef: 'T-2',
+            workItemType: 'Task',
+            layer: 'BE',
+            title: '[BE] Implement API endpoint and persistence',
+            description: 'Backend implementation details referencing actual modules/schemas',
+            acceptanceCriteria: '- API validates payload and persists to DB',
+            priority: 2,
+            effort: 2,
+            tags: 'BE; backend; api',
+            areaPath: defaultAreaPath,
+            iterationPath: defaultAreaPath,
+            relevantFiles: ['src/modules/example/example.service.ts'],
+          },
+          {
+            ref: 'T-4',
+            parentRef: 'T-2',
+            workItemType: 'Task',
+            layer: 'FE',
+            title: '[FE] Build UI workspace and form integration',
+            description: 'Frontend implementation details referencing actual components/actions',
+            acceptanceCriteria: '- UI renders loading, error, and success states cleanly',
+            priority: 2,
+            effort: 2,
+            tags: 'FE; frontend; ui',
+            areaPath: defaultAreaPath,
+            iterationPath: defaultAreaPath,
+            relevantFiles: ['src/components/example/example.tsx'],
           },
         ],
       }),
     ].join('\n');
 
+    const requirementText =
+      dto.requirement.trim() ||
+      'Analyze the uploaded reference files and break down all requirements into concrete engineering tickets.';
+
     const userPrompt = [
-      `## Requirement / Prompt\n${dto.requirement}`,
+      `## Requirement / Prompt\n${requirementText}`,
       contextSections.length > 0
         ? `## Project Context\n${contextSections.join('\n\n')}`
         : '## Project Context\nNo repository or documentation attached; infer clean engineering tasks from the requirement.',
@@ -594,25 +844,49 @@ export class AiService {
       );
     }
 
-    const tickets: GeneratedTicketItem[] = (parsed.tickets ?? []).map((t, idx) => ({
-      ref: t.ref?.trim() || `T-${idx + 1}`,
-      parentRef: t.parentRef?.trim() || '',
-      workItemType: t.workItemType?.trim() || 'Task',
-      title: t.title?.trim() || `Generated Task ${idx + 1}`,
-      description: t.description?.trim() || '',
-      acceptanceCriteria: t.acceptanceCriteria?.trim() || '',
-      priority:
-        typeof t.priority === 'number' && t.priority >= 1 && t.priority <= 4
-          ? Math.round(t.priority)
-          : 2,
-      effort: typeof t.effort === 'number' && t.effort > 0 ? t.effort : null,
-      tags: t.tags?.trim() || '',
-      areaPath: t.areaPath?.trim() || defaultAreaPath,
-      iterationPath: t.iterationPath?.trim() || defaultAreaPath,
-      relevantFiles: Array.isArray(t.relevantFiles)
+    const tickets: GeneratedTicketItem[] = (parsed.tickets ?? []).map((t, idx) => {
+      const workItemType = t.workItemType?.trim() || 'Task';
+      const rawTitle = t.title?.trim() || `Generated Task ${idx + 1}`;
+      const rawTags = t.tags?.trim() || '';
+      const relevantFiles = Array.isArray(t.relevantFiles)
         ? t.relevantFiles.filter((f): f is string => typeof f === 'string')
-        : [],
-    }));
+        : [];
+      const layer = normalizeTicketLayer(
+        (t as { layer?: unknown }).layer,
+        workItemType,
+        rawTitle,
+        rawTags,
+        relevantFiles,
+      );
+
+      let title = rawTitle;
+      if (
+        workItemType.toLowerCase() === 'task' &&
+        (layer === 'BE' || layer === 'FE' || layer === 'QA') &&
+        !/^\[(BE|FE|QA)\]/i.test(title)
+      ) {
+        title = `[${layer}] ${title}`;
+      }
+
+      return {
+        ref: t.ref?.trim() || `T-${idx + 1}`,
+        parentRef: t.parentRef?.trim() || '',
+        workItemType,
+        layer,
+        title,
+        description: t.description?.trim() || '',
+        acceptanceCriteria: t.acceptanceCriteria?.trim() || '',
+        priority:
+          typeof t.priority === 'number' && t.priority >= 1 && t.priority <= 4
+            ? Math.round(t.priority)
+            : 2,
+        effort: typeof t.effort === 'number' && t.effort > 0 ? t.effort : null,
+        tags: rawTags,
+        areaPath: t.areaPath?.trim() || defaultAreaPath,
+        iterationPath: t.iterationPath?.trim() || defaultAreaPath,
+        relevantFiles,
+      };
+    });
 
     const csvContent = buildAzureCsv(tickets);
     const repoNames = codeCtxList.map((c) => c.repoName);
@@ -652,6 +926,8 @@ export class AiService {
           ? `${targetAzureConn.organization}/${targetAzureConn.azureProject}`
           : null,
         existingWorkItemsChecked: azureItems.length,
+        attachedFilesCount: attachedFiles.length,
+        attachedFileNames: attachedFiles.map((f) => f.name),
       },
     };
   }
@@ -730,6 +1006,25 @@ export class AiService {
       'Make "markdownBody" thorough, well-structured with headings, bullet lists, decisions, and a clean Action Items list ready for Email and Microsoft Teams.',
     ].join('\n');
 
+    const attachedFiles = dto.attachedFiles ?? [];
+    const perFileBudget =
+      attachedFiles.length > 0
+        ? Math.max(4000, Math.floor(20000 / attachedFiles.length))
+        : 0;
+    const attachedTranscriptBlock =
+      attachedFiles.length > 0
+        ? attachedFiles
+            .map(
+              (f) =>
+                `--- Uploaded File: ${f.name} ---\n${f.content.slice(0, perFileBudget)}`,
+            )
+            .join('\n\n')
+        : '';
+
+    const combinedTranscript = [dto.transcript.trim(), attachedTranscriptBlock]
+      .filter(Boolean)
+      .join('\n\n');
+
     const userPrompt = [
       `Meeting Title Hint: ${dto.meetingTitle || 'Infer from transcript'}`,
       `Meeting Date: ${dateStr}`,
@@ -737,8 +1032,8 @@ export class AiService {
       '=== PROJECT CONTEXT ===',
       contextBlock,
       '',
-      '=== MEETING TRANSCRIPT ===',
-      dto.transcript,
+      '=== MEETING TRANSCRIPT & ATTACHED FILES ===',
+      combinedTranscript,
     ].join('\n');
 
     const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {

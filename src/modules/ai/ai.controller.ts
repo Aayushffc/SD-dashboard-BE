@@ -1,4 +1,14 @@
-import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Post,
+  UploadedFiles,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FilesInterceptor } from '@nestjs/platform-express';
+import { memoryStorage } from 'multer';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import { Roles } from '../../common/decorators/roles.decorator.js';
 import type { RequestUser } from '../../common/interfaces/request-user.interface.js';
@@ -26,6 +36,19 @@ export class AiController {
   @HttpCode(200)
   linkContext(@Body({ schema: linkAiContextSchema }) body: LinkAiContextDto) {
     return this.aiService.linkProjectContext(body);
+  }
+
+  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @Post('extract-files')
+  @HttpCode(200)
+  @UseInterceptors(
+    FilesInterceptor('files', 8, {
+      storage: memoryStorage(),
+      limits: { fileSize: 10 * 1024 * 1024 },
+    }),
+  )
+  extractFiles(@UploadedFiles() files: Express.Multer.File[]) {
+    return this.aiService.extractUploadedFiles(files);
   }
 
   @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
