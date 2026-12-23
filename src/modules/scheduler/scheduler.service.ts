@@ -1513,6 +1513,12 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
       }
 
       try {
+        const bodyElements = this.formatMarkdownForAdaptiveCard(params.body);
+        const typeLabel = params.contentType
+          .replace(/_/g, ' ')
+          .toLowerCase()
+          .replace(/\b\w/g, (c) => c.toUpperCase());
+
         const payload = {
           type: 'message',
           attachments: [
@@ -1523,26 +1529,47 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
                 $schema: 'http://adaptivecards.io/schemas/adaptive-card.json',
                 type: 'AdaptiveCard',
                 version: '1.4',
+                msteams: { width: 'Full' },
                 body: [
                   {
-                    type: 'TextBlock',
-                    text: params.subject,
-                    weight: 'Bolder',
-                    size: 'Medium',
-                    wrap: true,
+                    type: 'Container',
+                    style: 'emphasis',
+                    bleed: true,
+                    items: [
+                      {
+                        type: 'TextBlock',
+                        text: `${params.projectName.toUpperCase()} · ${typeLabel.toUpperCase()}`,
+                        size: 'Small',
+                        weight: 'Bolder',
+                        color: 'Accent',
+                        wrap: true,
+                      },
+                      {
+                        type: 'TextBlock',
+                        text: params.subject,
+                        size: 'Large',
+                        weight: 'Bolder',
+                        spacing: 'Small',
+                        wrap: true,
+                      },
+                      {
+                        type: 'FactSet',
+                        spacing: 'Small',
+                        facts: [
+                          { title: 'Project', value: params.projectName },
+                          { title: 'Category', value: typeLabel },
+                          {
+                            title: 'Sent',
+                            value: new Intl.DateTimeFormat('en-US', {
+                              dateStyle: 'medium',
+                              timeStyle: 'short',
+                            }).format(new Date()),
+                          },
+                        ],
+                      },
+                    ],
                   },
-                  {
-                    type: 'TextBlock',
-                    text: `${params.projectName} · ${params.contentType}`,
-                    isSubtle: true,
-                    spacing: 'None',
-                    wrap: true,
-                  },
-                  {
-                    type: 'TextBlock',
-                    text: params.body,
-                    wrap: true,
-                  },
+                  ...bodyElements,
                 ],
               },
             },
@@ -1574,5 +1601,71 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     }
 
     return { ok: false, error: `Unsupported channel type: ${String(params.channelType)}` };
+  }
+
+  private formatMarkdownForAdaptiveCard(rawBody: string): Array<Record<string, unknown>> {
+    const lines = rawBody.replace(/\r\n/g, '\n').split('\n');
+    const elements: Array<Record<string, unknown>> = [];
+    let buffer: string[] = [];
+    let pendingSeparator = false;
+
+    const flushBuffer = () => {
+      const text = buffer.join('\n').trim();
+      buffer = [];
+      if (!text) return;
+      elements.push({
+        type: 'TextBlock',
+        text: text.slice(0, 3500),
+        wrap: true,
+        spacing: 'Small',
+        ...(pendingSeparator ? { separator: true } : {}),
+      });
+      pendingSeparator = false;
+    };
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        if (buffer.length > 0) flushBuffer();
+        continue;
+      }
+      if (/^---+$/.test(trimmed)) {
+        flushBuffer();
+        pendingSeparator = true;
+        continue;
+      }
+      const headingMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+      if (headingMatch) {
+        flushBuffer();
+        const level = headingMatch[1].length;
+        const headingText = headingMatch[2].replace(/\*\*/g, '').trim();
+        elements.push({
+          type: 'TextBlock',
+          text: headingText,
+          weight: 'Bolder',
+          size: level === 1 ? 'Medium' : 'Default',
+          spacing: elements.length > 0 ? 'Medium' : 'Small',
+          separator: elements.length > 0 || pendingSeparator,
+          wrap: true,
+        });
+        pendingSeparator = false;
+        continue;
+      }
+      buffer.push(line);
+    }
+
+    flushBuffer();
+
+    if (elements.length === 0) {
+      return [
+        {
+          type: 'TextBlock',
+          text: rawBody.slice(0, 3500) || 'No content provided.',
+          wrap: true,
+        },
+      ];
+    }
+
+    return elements.slice(0, 24);
   }
 }

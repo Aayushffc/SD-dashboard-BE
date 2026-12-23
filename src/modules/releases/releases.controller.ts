@@ -251,7 +251,7 @@ export class ReleasesController {
   }
 
   @Post(':id/publish')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER)
+  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
   publishRelease(
     @Param('id') id: string,
     @Body({ schema: publishReleaseSchema }) body: PublishReleaseDto,

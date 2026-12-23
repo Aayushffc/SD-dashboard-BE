@@ -163,6 +163,7 @@ export const publishReleaseSchema = z.object({
   githubDraft: z.boolean().default(false),
   githubPrerelease: z.boolean().default(false),
   destinationIds: z.array(z.string().trim().min(1)).default([]),
+  forceRepublish: z.boolean().default(false),
   scheduledFor: z.string().datetime().optional().nullable(),
   timezone: z.string().trim().default('Asia/Kolkata'),
 });

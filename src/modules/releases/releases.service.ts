@@ -1259,7 +1259,16 @@ export class ReleasesService {
       );
     }
 
-    if (dto.publishToChangelog) {
+    const alreadyPublished = await this.prisma.projectReleasePublication.findMany({
+      where: { releaseId, status: 'PUBLISHED' },
+      select: { targetType: true, destinationId: true },
+    });
+    const isAlreadyPublished = (targetType: ReleasePublishTarget, destId?: string) =>
+      alreadyPublished.some(
+        (p) => p.targetType === targetType && (destId ? p.destinationId === destId : true),
+      );
+
+    if (dto.publishToChangelog && (dto.forceRepublish || !isAlreadyPublished('INTERNAL_CHANGELOG'))) {
       const key = `${releaseId}:${note.id}:v${note.versionNumber}:INTERNAL_CHANGELOG`;
       await this.upsertPublicationAndMark(
         {
@@ -1275,7 +1284,7 @@ export class ReleasesService {
       );
     }
 
-    if (dto.publishToGitHub) {
+    if (dto.publishToGitHub && (dto.forceRepublish || !isAlreadyPublished('GITHUB_RELEASE'))) {
       const key = `${releaseId}:${note.id}:v${note.versionNumber}:GITHUB_RELEASE`;
       if (!release.repository) {
         await this.upsertPublicationAndMark(
@@ -1336,9 +1345,17 @@ export class ReleasesService {
     }
 
     if (dto.destinationIds.length > 0) {
-      const destinations = await this.prisma.deliveryDestination.findMany({
-        where: { id: { in: dto.destinationIds }, isActive: true },
-      });
+      const targetDestIds = dto.forceRepublish
+        ? dto.destinationIds
+        : dto.destinationIds.filter(
+            (id) => !alreadyPublished.some((p) => p.destinationId === id),
+          );
+
+      const destinations = targetDestIds.length
+        ? await this.prisma.deliveryDestination.findMany({
+            where: { id: { in: targetDestIds }, isActive: true },
+          })
+        : [];
 
       if (destinations.length > 0) {
         const execution = await this.schedulerService.triggerAdHocDelivery(
@@ -2042,6 +2059,7 @@ export class ReleasesService {
         githubDraft: false,
         githubPrerelease: environment !== 'PRODUCTION',
         destinationIds: projectDestinations.map((d) => d.id),
+        forceRepublish: false,
         timezone: 'Asia/Kolkata',
       },
       admin.id,
