@@ -1,5 +1,17 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Param,
+  Post,
+  Query,
+  Res,
+} from '@nestjs/common';
+import type { Response } from 'express';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
+import { Public } from '../../common/decorators/public.decorator.js';
 import { Roles } from '../../common/decorators/roles.decorator.js';
 import type { RequestUser } from '../../common/interfaces/request-user.interface.js';
 import {
@@ -15,15 +27,53 @@ export class AzureDevopsController {
   constructor(private readonly azureService: AzureDevopsService) {}
 
   @Get()
-  listWorkspace() {
-    return this.azureService.listWorkspace();
+  listWorkspace(@CurrentUser() user: RequestUser) {
+    return this.azureService.listWorkspace(user.id);
+  }
+
+  @Get('oauth/url')
+  getOAuthUrl(
+    @CurrentUser() user: RequestUser,
+    @Query('returnTo') returnTo?: string,
+  ) {
+    return this.azureService.createOAuthAuthorizeUrl(user.id, returnTo);
+  }
+
+  @Public()
+  @Get('oauth/callback')
+  async oauthCallback(
+    @Query('code') code: string | undefined,
+    @Query('state') state: string | undefined,
+    @Query('error') errorParam: string | undefined,
+    @Query('error_description') errorDescription: string | undefined,
+    @Res() res: Response,
+  ) {
+    const redirectUrl = await this.azureService.handleOAuthCallback(
+      code,
+      state,
+      errorParam,
+      errorDescription,
+    );
+    res.redirect(redirectUrl);
+  }
+
+  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @Delete('accounts/:id')
+  removeConnectedAccount(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+  ) {
+    return this.azureService.removeConnectedAccount(user.id, id);
   }
 
   @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
   @Post('discover')
   @HttpCode(200)
-  discoverProjects(@Body({ schema: azureDiscoverSchema }) body: AzureDiscoverDto) {
-    return this.azureService.discoverProjects(body);
+  discoverProjects(
+    @CurrentUser() user: RequestUser,
+    @Body({ schema: azureDiscoverSchema }) body: AzureDiscoverDto,
+  ) {
+    return this.azureService.discoverProjects(user.id, body);
   }
 
   @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')

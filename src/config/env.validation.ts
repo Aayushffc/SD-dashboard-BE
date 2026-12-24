@@ -16,6 +16,12 @@ export const envSchema = z.object({
     .string()
     .default('http://localhost:4000/api/github/oauth/callback'),
   GITHUB_WEBHOOK_SECRET: z.string().optional(),
+  AZURE_CLIENT_ID: z.string().optional(),
+  AZURE_CLIENT_SECRET: z.string().optional(),
+  AZURE_TENANT_ID: z.string().default('common'),
+  AZURE_OAUTH_REDIRECT_URI: z
+    .string()
+    .default('http://localhost:4000/api/azure-devops/oauth/callback'),
   AZURE_DEVOPS_PAT: z.string().optional(),
   AZURE_DEVOPS_ORG: z.string().optional(),
   GROQ_API_KEY: z.string().optional(),
