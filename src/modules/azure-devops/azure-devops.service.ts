@@ -1,13 +1,50 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../../database/prisma.service.js';
 import type {
   AzureConnectDto,
   AzureDiscoverDto,
 } from './dto/azure-devops.dto.js';
 
+const AZURE_OAUTH_PROVIDER = 'azure-devops-oauth';
+// Official Microsoft Entra ID resource App ID for Azure DevOps Services
+const AZURE_DEVOPS_SCOPE =
+  '499b84ac-1321-427f-aa17-267ca6975798/.default offline_access openid profile email';
+
+interface AzureOAuthStatePayload {
+  sub: string;
+  purpose: 'azure-oauth';
+  returnTo?: string;
+}
+
+interface AzureAuthCandidate {
+  source: 'explicit-pat' | 'oauth' | 'env-pat';
+  headerValue: string;
+  rawToken: string;
+}
+
 function fieldString(val: unknown, fallback: string): string {
   return typeof val === 'string' && val.length > 0 ? val : fallback;
+}
+
+function sanitizeReturnTo(raw?: string): string {
+  if (raw && raw.startsWith('/') && !raw.startsWith('//')) {
+    return raw;
+  }
+  return '/projects';
+}
+
+function decodeJwtClaims(jwtToken?: string): Record<string, unknown> | null {
+  if (!jwtToken) return null;
+  const parts = jwtToken.split('.');
+  if (parts.length < 2) return null;
+  try {
+    const json = Buffer.from(parts[1], 'base64url').toString('utf8');
+    return JSON.parse(json) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
 }
 
 @Injectable()
@@ -15,19 +52,219 @@ export class AzureDevopsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
+    private readonly jwtService: JwtService,
   ) {}
 
-  private resolvePat(explicitPat?: string | null): string | null {
-    const envPat = this.configService.get<string>('integrations.azureDevOpsPat');
-    return explicitPat?.trim() || envPat?.trim() || null;
+  private getOAuthConfig() {
+    const clientId =
+      this.configService.get<string>('integrations.azureClientId')?.trim() || '';
+    const clientSecret =
+      this.configService.get<string>('integrations.azureClientSecret')?.trim() || '';
+    const tenantId =
+      this.configService.get<string>('integrations.azureTenantId')?.trim() || 'common';
+    const redirectUri =
+      this.configService.get<string>('integrations.azureOAuthRedirectUri')?.trim() ||
+      'http://localhost:4000/api/azure-devops/oauth/callback';
+    const frontendUrl =
+      this.configService.get<string>('frontendUrl') || 'http://localhost:3000';
+
+    return {
+      clientId,
+      clientSecret,
+      tenantId,
+      redirectUri,
+      frontendUrl,
+      configured: Boolean(clientId && clientSecret),
+    };
   }
 
-  private authHeaders(pat: string): Record<string, string> {
-    const basicAuth = Buffer.from(`:${pat}`).toString('base64');
+  private patAuthHeader(pat: string): string {
+    return `Basic ${Buffer.from(`:${pat}`).toString('base64')}`;
+  }
+
+  private buildHeaders(authHeaderValue: string): Record<string, string> {
     return {
-      Authorization: `Basic ${basicAuth}`,
+      Authorization: authHeaderValue,
       Accept: 'application/json',
       'X-TFS-FedAuthRedirect': 'Suppress',
+    };
+  }
+
+  private async refreshAccountTokenIfNeeded(account: {
+    provider: string;
+    providerAccountId: string;
+    access_token: string | null;
+    refresh_token: string | null;
+    expires_at: number | null;
+  }): Promise<string | null> {
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      account.access_token &&
+      (!account.expires_at || account.expires_at - 120 > nowSec)
+    ) {
+      return account.access_token;
+    }
+
+    if (!account.refresh_token) {
+      return account.access_token;
+    }
+
+    const cfg = this.getOAuthConfig();
+    if (!cfg.configured) {
+      return account.access_token;
+    }
+
+    try {
+      const tokenUrl = `https://login.microsoftonline.com/${encodeURIComponent(cfg.tenantId)}/oauth2/v2.0/token`;
+      const params = new URLSearchParams({
+        client_id: cfg.clientId,
+        client_secret: cfg.clientSecret,
+        grant_type: 'refresh_token',
+        refresh_token: account.refresh_token,
+        scope: AZURE_DEVOPS_SCOPE,
+      });
+
+      const res = await fetch(tokenUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: params.toString(),
+      });
+      if (!res.ok) {
+        return account.access_token;
+      }
+
+      const json = (await res.json()) as {
+        access_token?: string;
+        refresh_token?: string;
+        expires_in?: number;
+      };
+      if (!json.access_token) {
+        return account.access_token;
+      }
+
+      const nextExpiresAt = json.expires_in
+        ? Math.floor(Date.now() / 1000) + json.expires_in
+        : account.expires_at;
+
+      await this.prisma.account.update({
+        where: {
+          provider_providerAccountId: {
+            provider: account.provider,
+            providerAccountId: account.providerAccountId,
+          },
+        },
+        data: {
+          access_token: json.access_token,
+          refresh_token: json.refresh_token ?? account.refresh_token,
+          expires_at: nextExpiresAt,
+        },
+      });
+
+      return json.access_token;
+    } catch {
+      return account.access_token;
+    }
+  }
+
+  private async getAuthCandidates(
+    userId: string,
+    explicitPat?: string | null,
+  ): Promise<AzureAuthCandidate[]> {
+    const candidates: AzureAuthCandidate[] = [];
+    const seen = new Set<string>();
+
+    const push = (
+      source: AzureAuthCandidate['source'],
+      headerValue: string,
+      rawToken: string,
+    ) => {
+      if (!seen.has(headerValue)) {
+        seen.add(headerValue);
+        candidates.push({ source, headerValue, rawToken });
+      }
+    };
+
+    if (explicitPat?.trim()) {
+      const pat = explicitPat.trim();
+      push('explicit-pat', this.patAuthHeader(pat), pat);
+    }
+
+    const oauthAccounts = await this.prisma.account.findMany({
+      where: {
+        userId,
+        provider: { in: [AZURE_OAUTH_PROVIDER, 'microsoft-entra-id'] },
+        access_token: { not: null },
+      },
+      orderBy: { updatedAt: 'desc' },
+      select: {
+        provider: true,
+        providerAccountId: true,
+        access_token: true,
+        refresh_token: true,
+        expires_at: true,
+      },
+    });
+
+    for (const acc of oauthAccounts) {
+      const freshToken = await this.refreshAccountTokenIfNeeded(acc);
+      if (freshToken) {
+        push('oauth', `Bearer ${freshToken}`, freshToken);
+      }
+    }
+
+    const envPat = this.configService.get<string>('integrations.azureDevOpsPat')?.trim();
+    if (envPat) {
+      push('env-pat', this.patAuthHeader(envPat), envPat);
+    }
+
+    return candidates;
+  }
+
+  private async fetchWithAuthFallback(
+    userId: string,
+    url: string,
+    options: {
+      method?: string;
+      headers?: Record<string, string>;
+      body?: string;
+      explicitPat?: string | null;
+    } = {},
+  ): Promise<{ response: Response; authHeaderUsed: string | null }> {
+    const candidates = await this.getAuthCandidates(userId, options.explicitPat);
+    if (candidates.length === 0) {
+      throw new BadRequestException(
+        'Connect Azure Auth (OAuth), provide an Azure DevOps PAT, or set AZURE_DEVOPS_PAT on the backend.',
+      );
+    }
+
+    let lastRes: Response | null = null;
+    let lastHeader: string | null = null;
+
+    for (const candidate of candidates) {
+      const res = await fetch(url, {
+        method: options.method ?? 'GET',
+        headers: {
+          ...this.buildHeaders(candidate.headerValue),
+          ...options.headers,
+        },
+        body: options.body,
+      });
+      lastRes = res;
+      lastHeader = candidate.headerValue;
+
+      const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+      if (res.ok && contentType.includes('application/json')) {
+        return { response: res, authHeaderUsed: candidate.headerValue };
+      }
+
+      if (res.status !== 401 && res.status !== 403 && res.status !== 203 && contentType.includes('application/json')) {
+        return { response: res, authHeaderUsed: candidate.headerValue };
+      }
+    }
+
+    return {
+      response: lastRes as Response,
+      authHeaderUsed: lastHeader,
     };
   }
 
@@ -35,17 +272,298 @@ export class AzureDevopsService {
     const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
     const raw = await res.text();
 
-    if (res.status === 203 || !res.ok || !contentType.includes('application/json') || raw.trimStart().startsWith('<')) {
+    if (
+      res.status === 203 ||
+      !res.ok ||
+      !contentType.includes('application/json') ||
+      raw.trimStart().startsWith('<')
+    ) {
       throw new BadRequestException(
-        `Azure DevOps rejected authentication or returned HTML (${res.status}) while ${context}. Verify the organization name and PAT (leave the PAT input empty to use AZURE_DEVOPS_PAT from .env).`,
+        `Azure DevOps rejected authentication or returned HTML (${res.status}) while ${context}. Connect Azure Auth or verify your organization name and PAT.`,
       );
     }
 
     return JSON.parse(raw) as T;
   }
 
-  async listWorkspace() {
-    const [connections, workItems, projects, briefs] = await Promise.all([
+  private async fetchAzureOrganizations(bearerToken: string): Promise<string[]> {
+    try {
+      const profileRes = await fetch(
+        'https://app.vssps.visualstudio.com/_apis/profile/profiles/me?api-version=7.1',
+        {
+          headers: this.buildHeaders(`Bearer ${bearerToken}`),
+          signal: AbortSignal.timeout(4500),
+        },
+      );
+      if (!profileRes.ok) return [];
+      const profile = (await profileRes.json()) as { id?: string };
+      if (!profile.id) return [];
+
+      const accountsRes = await fetch(
+        `https://app.vssps.visualstudio.com/_apis/accounts?memberId=${encodeURIComponent(profile.id)}&api-version=7.1`,
+        {
+          headers: this.buildHeaders(`Bearer ${bearerToken}`),
+          signal: AbortSignal.timeout(4500),
+        },
+      );
+      if (!accountsRes.ok) return [];
+      const accountsJson = (await accountsRes.json()) as {
+        value?: Array<{ accountName?: string }>;
+      };
+      return (accountsJson.value ?? [])
+        .map((a) => a.accountName)
+        .filter((v): v is string => Boolean(v))
+        .sort((a, b) => a.localeCompare(b));
+    } catch {
+      return [];
+    }
+  }
+
+  async getOAuthStatus(userId: string) {
+    const cfg = this.getOAuthConfig();
+    const accounts = await this.prisma.account.findMany({
+      where: {
+        userId,
+        provider: AZURE_OAUTH_PROVIDER,
+        access_token: { not: null },
+      },
+      orderBy: { updatedAt: 'desc' },
+      select: {
+        provider: true,
+        providerAccountId: true,
+        session_state: true,
+        scope: true,
+        access_token: true,
+        refresh_token: true,
+        expires_at: true,
+        updatedAt: true,
+      },
+    });
+
+    const connectedAccounts = await Promise.all(
+      accounts.map(async (acc) => {
+        const freshToken = await this.refreshAccountTokenIfNeeded(acc);
+        const organizations = freshToken
+          ? await this.fetchAzureOrganizations(freshToken)
+          : [];
+        return {
+          id: `${acc.provider}::${acc.providerAccountId}`,
+          username: acc.session_state ?? acc.providerAccountId,
+          scopes: acc.scope ?? null,
+          organizations,
+          updatedAt: acc.updatedAt,
+        };
+      }),
+    );
+
+    const allOrgs = Array.from(
+      new Set(connectedAccounts.flatMap((a) => a.organizations)),
+    ).sort((a, b) => a.localeCompare(b));
+
+    return {
+      oauthConfigured: cfg.configured,
+      connected: connectedAccounts.length > 0,
+      azureUsername: connectedAccounts[0]?.username ?? null,
+      callbackUrl: cfg.redirectUri,
+      accounts: connectedAccounts,
+      organizations: allOrgs,
+    };
+  }
+
+  async createOAuthAuthorizeUrl(
+    userId: string,
+    returnTo?: string,
+  ): Promise<{ url: string }> {
+    const cfg = this.getOAuthConfig();
+    if (!cfg.configured) {
+      throw new BadRequestException(
+        'Azure OAuth is not configured on the backend. Set AZURE_CLIENT_ID and AZURE_CLIENT_SECRET.',
+      );
+    }
+
+    const secret = this.configService.get<string>('auth.jwtSecret');
+    const state = await this.jwtService.signAsync(
+      {
+        sub: userId,
+        purpose: 'azure-oauth',
+        returnTo: sanitizeReturnTo(returnTo),
+      } satisfies AzureOAuthStatePayload,
+      { secret, expiresIn: '10m' },
+    );
+
+    const params = new URLSearchParams({
+      client_id: cfg.clientId,
+      response_type: 'code',
+      redirect_uri: cfg.redirectUri,
+      response_mode: 'query',
+      scope: AZURE_DEVOPS_SCOPE,
+      state,
+      prompt: 'select_account',
+    });
+
+    return {
+      url: `https://login.microsoftonline.com/${encodeURIComponent(cfg.tenantId)}/oauth2/v2.0/authorize?${params.toString()}`,
+    };
+  }
+
+  async handleOAuthCallback(
+    code: string | undefined,
+    state: string | undefined,
+    errorParam: string | undefined,
+    errorDescription: string | undefined,
+  ): Promise<string> {
+    const cfg = this.getOAuthConfig();
+    let returnTo = '/projects';
+
+    const secret = this.configService.get<string>('auth.jwtSecret');
+    let payload: AzureOAuthStatePayload | null = null;
+    if (state) {
+      try {
+        const parsed = await this.jwtService.verifyAsync<AzureOAuthStatePayload>(
+          state,
+          { secret },
+        );
+        if (parsed.purpose === 'azure-oauth' && parsed.sub) {
+          payload = parsed;
+          returnTo = sanitizeReturnTo(parsed.returnTo);
+        }
+      } catch {
+        payload = null;
+      }
+    }
+
+    const baseRedirect = `${cfg.frontendUrl}${returnTo}`;
+
+    if (errorParam) {
+      return `${baseRedirect}?azure_error=${encodeURIComponent(errorDescription || errorParam)}`;
+    }
+
+    if (!code || !payload) {
+      return `${baseRedirect}?azure_error=${encodeURIComponent('Expired or invalid Azure OAuth state')}`;
+    }
+
+    const tokenUrl = `https://login.microsoftonline.com/${encodeURIComponent(cfg.tenantId)}/oauth2/v2.0/token`;
+    const tokenRes = await fetch(tokenUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: cfg.clientId,
+        client_secret: cfg.clientSecret,
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: cfg.redirectUri,
+        scope: AZURE_DEVOPS_SCOPE,
+      }).toString(),
+    });
+
+    const tokenJson = (await tokenRes.json().catch(() => ({}))) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      token_type?: string;
+      scope?: string;
+      id_token?: string;
+      error_description?: string;
+    };
+
+    if (!tokenRes.ok || !tokenJson.access_token) {
+      return `${baseRedirect}?azure_error=${encodeURIComponent(
+        tokenJson.error_description ?? 'Azure OAuth token exchange failed',
+      )}`;
+    }
+
+    let accountId = '';
+    let displayLabel = '';
+
+    try {
+      const profileRes = await fetch(
+        'https://app.vssps.visualstudio.com/_apis/profile/profiles/me?api-version=7.1',
+        { headers: this.buildHeaders(`Bearer ${tokenJson.access_token}`) },
+      );
+      if (profileRes.ok) {
+        const profile = (await profileRes.json()) as {
+          id?: string;
+          emailAddress?: string;
+          displayName?: string;
+        };
+        accountId = profile.id ?? '';
+        displayLabel = profile.emailAddress || profile.displayName || '';
+      }
+    } catch {
+      // fallback to id_token claims below
+    }
+
+    const claims = decodeJwtClaims(tokenJson.id_token);
+    if (!accountId && claims) {
+      accountId = String(claims.oid || claims.sub || '');
+    }
+    if (!displayLabel && claims) {
+      displayLabel = String(
+        claims.preferred_username || claims.email || claims.name || accountId,
+      );
+    }
+
+    if (!accountId) {
+      return `${baseRedirect}?azure_error=${encodeURIComponent('Could not determine Azure account identity')}`;
+    }
+
+    const expiresAt = tokenJson.expires_in
+      ? Math.floor(Date.now() / 1000) + tokenJson.expires_in
+      : null;
+
+    await this.prisma.account.upsert({
+      where: {
+        provider_providerAccountId: {
+          provider: AZURE_OAUTH_PROVIDER,
+          providerAccountId: accountId,
+        },
+      },
+      update: {
+        userId: payload.sub,
+        access_token: tokenJson.access_token,
+        refresh_token: tokenJson.refresh_token ?? undefined,
+        expires_at: expiresAt,
+        token_type: tokenJson.token_type ?? 'Bearer',
+        scope: tokenJson.scope ?? AZURE_DEVOPS_SCOPE,
+        session_state: displayLabel || accountId,
+      },
+      create: {
+        userId: payload.sub,
+        type: 'oauth',
+        provider: AZURE_OAUTH_PROVIDER,
+        providerAccountId: accountId,
+        access_token: tokenJson.access_token,
+        refresh_token: tokenJson.refresh_token ?? null,
+        expires_at: expiresAt,
+        token_type: tokenJson.token_type ?? 'Bearer',
+        scope: tokenJson.scope ?? AZURE_DEVOPS_SCOPE,
+        session_state: displayLabel || accountId,
+      },
+    });
+
+    return `${baseRedirect}?azure=connected`;
+  }
+
+  async removeConnectedAccount(userId: string, compositeId: string) {
+    const [provider, ...rest] = compositeId.split('::');
+    const providerAccountId = rest.join('::');
+    if (!provider || !providerAccountId) {
+      throw new BadRequestException('Invalid Azure account identifier.');
+    }
+
+    await this.prisma.account.deleteMany({
+      where: {
+        userId,
+        provider,
+        providerAccountId,
+      },
+    });
+
+    return { removed: true };
+  }
+
+  async listWorkspace(userId?: string) {
+    const [connections, workItems, projects, briefs, oauthStatus] = await Promise.all([
       this.prisma.azureDevOpsConnection.findMany({
         orderBy: { updatedAt: 'desc' },
         include: {
@@ -75,6 +593,7 @@ export class AzureDevopsService {
           updatedAt: true,
         },
       }),
+      userId ? this.getOAuthStatus(userId) : Promise.resolve(null),
     ]);
 
     return {
@@ -84,21 +603,19 @@ export class AzureDevopsService {
       briefs,
       hasEnvPat: Boolean(this.configService.get<string>('integrations.azureDevOpsPat')),
       defaultOrganization:
-        this.configService.get<string>('integrations.azureDevOpsOrg')?.trim() || '',
+        this.configService.get<string>('integrations.azureDevOpsOrg')?.trim() ||
+        oauthStatus?.organizations?.[0] ||
+        '',
+      oauthStatus,
     };
   }
 
-  async discoverProjects(dto: AzureDiscoverDto) {
-    const activePat = this.resolvePat(dto.pat);
-    if (!activePat) {
-      throw new BadRequestException(
-        'Provide an Azure DevOps PAT or configure AZURE_DEVOPS_PAT on the backend.',
-      );
-    }
-
+  async discoverProjects(userId: string, dto: AzureDiscoverDto) {
     const org = dto.organization.trim();
     const url = `https://dev.azure.com/${encodeURIComponent(org)}/_apis/projects?api-version=7.1&$top=100`;
-    const res = await fetch(url, { headers: this.authHeaders(activePat) });
+    const { response: res } = await this.fetchWithAuthFallback(userId, url, {
+      explicitPat: dto.pat,
+    });
 
     const json = await this.parseAzureJson<{
       value?: {
@@ -137,7 +654,6 @@ export class AzureDevopsService {
   }
 
   async connectAndSync(userId: string, dto: AzureConnectDto) {
-    const activePat = this.resolvePat(dto.pat);
     const organization = dto.organization.trim();
     const azureProject = dto.azureProject.trim();
 
@@ -148,7 +664,6 @@ export class AzureDevopsService {
       select: { organization: true, azureProject: true },
     });
 
-    // If re-pointing an existing Hub Project to a different Azure project, clear stale items first
     if (
       previousConn &&
       (previousConn.organization.toLowerCase() !== organization.toLowerCase() ||
@@ -165,7 +680,8 @@ export class AzureDevopsService {
       create: { projectId: hubProject.id, organization, azureProject },
     });
 
-    if (!activePat) {
+    const candidates = await this.getAuthCandidates(userId, dto.pat);
+    if (candidates.length === 0) {
       return {
         syncedCount: 0,
         reposCount: 0,
@@ -175,34 +691,38 @@ export class AzureDevopsService {
         projectCode: hubProject.code,
         projectName: hubProject.name,
         message:
-          'Connection saved. Provide an Azure DevOps PAT (or set AZURE_DEVOPS_PAT) to pull work items.',
+          'Connection saved. Connect Azure Auth or provide an Azure DevOps PAT to pull work items.',
       };
     }
 
-    const headers = this.authHeaders(activePat);
     const baseProjUrl = `https://dev.azure.com/${encodeURIComponent(
       organization,
     )}/${encodeURIComponent(azureProject)}`;
 
-    const wiqlRes = await fetch(`${baseProjUrl}/_apis/wit/wiql?api-version=7.1`, {
-      method: 'POST',
-      headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        query:
-          'SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project ORDER BY [System.ChangedDate] DESC',
-      }),
-    });
+    const { response: wiqlRes, authHeaderUsed } = await this.fetchWithAuthFallback(
+      userId,
+      `${baseProjUrl}/_apis/wit/wiql?api-version=7.1`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query:
+            'SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project ORDER BY [System.ChangedDate] DESC',
+        }),
+        explicitPat: dto.pat,
+      },
+    );
 
     const wiqlData = await this.parseAzureJson<{ workItems?: { id: number }[] }>(
       wiqlRes,
       `querying work items in "${organization}/${azureProject}"`,
     );
     const ids = (wiqlData.workItems ?? []).slice(0, 200).map((w) => w.id);
+    const headers = this.buildHeaders(authHeaderUsed ?? candidates[0].headerValue);
 
     const typeCounts: Record<string, number> = {};
     const stateCounts: Record<string, number> = {};
 
-    // Fetch batch work items in chunks of 100
     for (let i = 0; i < ids.length; i += 100) {
       const chunk = ids.slice(i, i + 100);
       const batchUrl = `${baseProjUrl}/_apis/wit/workitems?ids=${chunk.join(
@@ -280,7 +800,6 @@ export class AzureDevopsService {
       }
     }
 
-    // Fetch supplementary Azure DevOps metadata: Git repos, Pipelines, Iterations
     const [reposRes, pipelinesRes, iterationsRes] = await Promise.all([
       fetch(`${baseProjUrl}/_apis/git/repositories?api-version=7.1`, { headers }).catch(
         () => null,
@@ -317,7 +836,6 @@ export class AzureDevopsService {
           }).value ?? [])
         : [];
 
-    // Upsert an Azure DevOps summary document into Documentation
     const briefLines = [
       `# Azure DevOps Summary — ${organization} / ${azureProject}`,
       '',

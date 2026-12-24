@@ -23,6 +23,12 @@ export default () => ({
       process.env.GITHUB_OAUTH_REDIRECT_URI ??
       'http://localhost:4000/api/github/oauth/callback',
     githubWebhookSecret: process.env.GITHUB_WEBHOOK_SECRET ?? '',
+    azureClientId: process.env.AZURE_CLIENT_ID ?? '',
+    azureClientSecret: process.env.AZURE_CLIENT_SECRET ?? '',
+    azureTenantId: process.env.AZURE_TENANT_ID ?? 'common',
+    azureOAuthRedirectUri:
+      process.env.AZURE_OAUTH_REDIRECT_URI ??
+      'http://localhost:4000/api/azure-devops/oauth/callback',
     azureDevOpsPat: process.env.AZURE_DEVOPS_PAT ?? '',
     azureDevOpsOrg: process.env.AZURE_DEVOPS_ORG ?? '',
     groqApiKey: process.env.GROQ_API_KEY ?? '',

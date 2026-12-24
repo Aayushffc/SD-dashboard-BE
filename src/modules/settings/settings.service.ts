@@ -41,6 +41,10 @@ export class SettingsService {
             this.configService.get<string>('integrations.githubClientSecret'),
         ),
         githubToken: Boolean(this.configService.get<string>('integrations.githubToken')),
+        azureOAuth: Boolean(
+          this.configService.get<string>('integrations.azureClientId') &&
+            this.configService.get<string>('integrations.azureClientSecret'),
+        ),
         azurePat: Boolean(this.configService.get<string>('integrations.azureDevOpsPat')),
         azureOrg: this.configService.get<string>('integrations.azureDevOpsOrg') || null,
         groqConfigured: Boolean(this.configService.get<string>('integrations.groqApiKey')),
