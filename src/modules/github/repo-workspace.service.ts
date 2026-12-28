@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
   BadRequestException,
-  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -51,58 +50,154 @@ export class RepoWorkspaceService {
   }
 
   async getFullWorkspace(userId: string, repositoryId: string) {
-    const [intelligence, repoDetails, commits, pullRequests, workflowRuns, testProfile, depEdges, hubDocuments] =
-      await Promise.all([
-        this.repoIntelligence.getRepositoryIntelligence(userId, repositoryId),
-        this.githubService.getRepoDetails(userId, repositoryId).catch(() => null),
-        this.prisma.repoCommit.findMany({
-          where: { repositoryId },
-          orderBy: [{ committedAt: 'desc' }, { createdAt: 'desc' }],
-          take: 40,
+    const intelligence = await this.repoIntelligence.getRepositoryIntelligence(
+      userId,
+      repositoryId,
+    );
+
+    const [
+      repoDetails,
+      commits,
+      pullRequests,
+      workflowRuns,
+      testProfile,
+      depEdges,
+      hubDocuments,
+      projectRepositories,
+      qaCases,
+      qaSuites,
+    ] = await Promise.all([
+      this.githubService.getRepoDetails(userId, repositoryId).catch(() => null),
+      this.prisma.repoCommit.findMany({
+        where: { repositoryId },
+        orderBy: [{ committedAt: 'desc' }, { createdAt: 'desc' }],
+        take: 40,
+      }),
+      this.prisma.gitHubPullRequest.findMany({
+        where: { repositoryId },
+        orderBy: [{ updatedAt: 'desc' }, { prNumber: 'desc' }],
+        take: 40,
+      }),
+      this.prisma.gitHubWorkflowRun.findMany({
+        where: { repositoryId },
+        orderBy: [{ startedAt: 'desc' }, { createdAt: 'desc' }],
+        take: 30,
+      }),
+      this.prisma.repoTestProfile.findUnique({ where: { repositoryId } }),
+      this.prisma.repoFileDependency.findMany({
+        where: { repositoryId, targetFileId: { not: null } },
+        take: 250,
+        select: {
+          id: true,
+          rawImport: true,
+          isTestLink: true,
+          sourceFile: { select: { path: true, fileType: true } },
+          targetFile: { select: { path: true, fileType: true } },
+        },
+      }),
+      this.prisma.document.findMany({
+        where: { repositoryId },
+        orderBy: { updatedAt: 'desc' },
+        select: {
+          id: true,
+          title: true,
+          slug: true,
+          filePath: true,
+          branch: true,
+          content: true,
+          importedContent: true,
+          syncStatus: true,
+          prNumber: true,
+          prUrl: true,
+          prBranch: true,
+          prUpdatedAt: true,
+          version: true,
+          updatedAt: true,
+        },
+      }),
+      this.prisma.repositoryConnection.findMany({
+        where: { projectId: intelligence.repository.projectId },
+        orderBy: { fullName: 'asc' },
+        select: {
+          id: true,
+          fullName: true,
+          defaultBranch: true,
+          language: true,
+        },
+      }),
+      this.prisma.qaTestCase.findMany({
+        where: {
+          projectId: intelligence.repository.projectId,
+          OR: [{ repositoryId }, { repositoryId: null }],
+        },
+        select: {
+          id: true,
+          code: true,
+          title: true,
+          testType: true,
+          automationStatus: true,
+          automatedFilePath: true,
+          lastStatus: true,
+          lastRunAt: true,
+          priority: true,
+        },
+        orderBy: { updatedAt: 'desc' },
+        take: 50,
+      }),
+      this.prisma.qaTestSuite.findMany({
+        where: {
+          projectId: intelligence.repository.projectId,
+          OR: [{ repositoryId }, { repositoryId: null }],
+        },
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          suiteType: true,
+          _count: { select: { cases: true, runs: true } },
+        },
+        orderBy: { updatedAt: 'desc' },
+        take: 20,
+      }),
+    ]);
+
+    // Reconcile any PR_OPEN documents whose GitHub PR was merged/closed
+    const openPrDocs = hubDocuments.filter(
+      (d) => d.syncStatus === 'PR_OPEN' && d.prNumber,
+    );
+    if (openPrDocs.length > 0) {
+      await Promise.all(
+        openPrDocs.map(async (doc) => {
+          const matchedPr = pullRequests.find((p) => p.prNumber === doc.prNumber);
+          let resolvedState = matchedPr?.state.toLowerCase();
+          if (!resolvedState || resolvedState === 'open') {
+            try {
+              const prRes = await this.githubService.fetchGitHubApi(
+                userId,
+                `https://api.github.com/repos/${intelligence.repository.owner}/${intelligence.repository.repo}/pulls/${doc.prNumber}`,
+              );
+              if (prRes.response.ok) {
+                const json = (await prRes.response.json()) as {
+                  state?: string;
+                  merged_at?: string | null;
+                };
+                resolvedState = json.merged_at ? 'merged' : json.state?.toLowerCase();
+              }
+            } catch {
+              // ignore transient GitHub error
+            }
+          }
+          if (resolvedState === 'merged' || resolvedState === 'closed') {
+            const nextStatus = resolvedState === 'merged' ? 'SYNCED' : 'LOCAL';
+            doc.syncStatus = nextStatus;
+            await this.prisma.document.update({
+              where: { id: doc.id },
+              data: { syncStatus: nextStatus, prUpdatedAt: new Date() },
+            });
+          }
         }),
-        this.prisma.gitHubPullRequest.findMany({
-          where: { repositoryId },
-          orderBy: [{ updatedAt: 'desc' }, { prNumber: 'desc' }],
-          take: 40,
-        }),
-        this.prisma.gitHubWorkflowRun.findMany({
-          where: { repositoryId },
-          orderBy: [{ startedAt: 'desc' }, { createdAt: 'desc' }],
-          take: 30,
-        }),
-        this.prisma.repoTestProfile.findUnique({ where: { repositoryId } }),
-        this.prisma.repoFileDependency.findMany({
-          where: { repositoryId, targetFileId: { not: null } },
-          take: 250,
-          select: {
-            id: true,
-            rawImport: true,
-            isTestLink: true,
-            sourceFile: { select: { path: true, fileType: true } },
-            targetFile: { select: { path: true, fileType: true } },
-          },
-        }),
-        this.prisma.document.findMany({
-          where: { repositoryId },
-          orderBy: { updatedAt: 'desc' },
-          select: {
-            id: true,
-            title: true,
-            slug: true,
-            filePath: true,
-            branch: true,
-            content: true,
-            importedContent: true,
-            syncStatus: true,
-            prNumber: true,
-            prUrl: true,
-            prBranch: true,
-            prUpdatedAt: true,
-            version: true,
-            updatedAt: true,
-          },
-        }),
-      ]);
+      );
+    }
 
     const inboundCounts = new Map<string, number>();
     const edges = depEdges
@@ -132,6 +227,7 @@ export class RepoWorkspaceService {
 
     return {
       repository: intelligence.repository,
+      projectRepositories,
       freshness: intelligence.freshness,
       summary: {
         ...intelligence.summary,
@@ -139,6 +235,15 @@ export class RepoWorkspaceService {
         commitsCount: commits.length,
         openPrCount: pullRequests.filter((p) => p.state.toLowerCase() === 'open').length,
         workflowsCount: repoDetails?.workflows.length ?? 0,
+      },
+      qaSummary: {
+        totalCases: qaCases.length,
+        passedCases: qaCases.filter((c) => c.lastStatus === 'PASSED').length,
+        failedCases: qaCases.filter((c) => c.lastStatus === 'FAILED').length,
+        pendingCases: qaCases.filter((c) => c.lastStatus === 'PENDING').length,
+        automatedCases: qaCases.filter((c) => c.automationStatus === 'AUTOMATED').length,
+        cases: qaCases,
+        suites: qaSuites,
       },
       files: intelligence.files,
       symbols: intelligence.symbols,
@@ -635,26 +740,11 @@ Return JSON:
         repo: true,
         fullName: true,
         defaultBranch: true,
-        docSyncMode: true,
         projectId: true,
       },
     });
     if (!repo) {
       throw new NotFoundException('Connected repository not found.');
-    }
-
-    if (repo.docSyncMode === 'READ_ONLY') {
-      throw new ForbiddenException(
-        'Documentation handling is set to Import-only. Switch to Sync with Hub or PR-based in Configuration.',
-      );
-    }
-    if (
-      repo.docSyncMode === 'RESTRICTED' &&
-      !(user.permissions ?? []).includes('settings:manage')
-    ) {
-      throw new ForbiddenException(
-        'Only Admins (settings:manage) can propose documentation changes in Restricted mode.',
-      );
     }
 
     const baseTitle =
@@ -665,65 +755,7 @@ Return JSON:
       .replace(/^-|-$/g, '')
       .slice(0, 64);
 
-    if (repo.docSyncMode === 'LOCAL_ONLY') {
-      const existing = dto.documentId
-        ? await this.prisma.document.findUnique({ where: { id: dto.documentId } })
-        : await this.prisma.document.findFirst({
-            where: { repositoryId, filePath: cleanPath },
-          });
-
-      const doc = existing
-        ? await this.prisma.document.update({
-            where: { id: existing.id },
-            data: {
-              title: baseTitle,
-              content: dto.content,
-              syncStatus: 'MODIFIED',
-              version: existing.version + 1,
-              revisions: {
-                create: {
-                  version: existing.version + 1,
-                  content: dto.content,
-                  summary: dto.summary || 'Updated locally in EngOps Hub',
-                  editedById: userId,
-                },
-              },
-            },
-          })
-        : await this.prisma.document.create({
-            data: {
-              title: baseTitle,
-              slug: `${slugBase}-${Date.now().toString(36).slice(-4)}`,
-              category: 'INTEGRATION_DOCUMENTATION',
-              content: dto.content,
-              projectId: repo.projectId,
-              repositoryId: repo.id,
-              filePath: cleanPath,
-              branch: repo.defaultBranch,
-              syncStatus: 'MODIFIED',
-              authorId: userId,
-              revisions: {
-                create: {
-                  version: 1,
-                  content: dto.content,
-                  summary: dto.summary || 'Created locally in EngOps Hub',
-                  editedById: userId,
-                },
-              },
-            },
-          });
-
-      return {
-        mode: 'LOCAL_ONLY' as const,
-        documentId: doc.id,
-        syncStatus: doc.syncStatus,
-        prNumber: null,
-        prUrl: null,
-        prBranch: null,
-      };
-    }
-
-    // PR_BASED (or Admin in RESTRICTED): create docs branch -> commit .md -> open GitHub PR
+    // Always propose documentation edits through a dedicated docs branch & GitHub PR
     const baseApi = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
     const [refRes, fileRes] = await Promise.all([
       this.githubService.fetchGitHubApi(
