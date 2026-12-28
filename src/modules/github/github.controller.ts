@@ -12,7 +12,7 @@ import {
 import type { Response } from 'express';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import { Public } from '../../common/decorators/public.decorator.js';
-import { Roles } from '../../common/decorators/roles.decorator.js';
+import { RequirePermission } from '../../common/decorators/permissions.decorator.js';
 import type { RequestUser } from '../../common/interfaces/request-user.interface.js';
 import {
   type ConnectRepoDto,
@@ -61,13 +61,13 @@ export class GithubController {
     res.redirect(redirectUrl);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('integration:write')
   @Delete('oauth')
   disconnectOAuth(@CurrentUser() user: RequestUser) {
     return this.githubService.disconnectOAuth(user.id);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('integration:write')
   @Delete('accounts/:id')
   removeConnectedAccount(
     @CurrentUser() user: RequestUser,
@@ -76,7 +76,7 @@ export class GithubController {
     return this.githubService.removeConnectedAccount(user.id, id);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('integration:write')
   @Post('pat')
   @HttpCode(200)
   savePat(
@@ -86,7 +86,7 @@ export class GithubController {
     return this.githubService.savePatToken(user.id, body.token);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('integration:write')
   @Delete('pat')
   clearPat(@CurrentUser() user: RequestUser) {
     return this.githubService.clearPatToken(user.id);
@@ -97,7 +97,7 @@ export class GithubController {
     return this.githubService.listAccessibleRepos(user.id);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('integration:write')
   @Post('repos/connect')
   @HttpCode(200)
   connectAndSync(
@@ -107,7 +107,7 @@ export class GithubController {
     return this.githubService.connectAndSync(user.id, body);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('integration:write')
   @Post('repos/:id/sync')
   @HttpCode(200)
   resync(
@@ -132,7 +132,7 @@ export class GithubController {
     return this.githubService.getRepoFileContent(user.id, id, filePath ?? '');
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('integration:write')
   @Post('repos/:id/import-docs')
   @HttpCode(200)
   importDocs(
@@ -143,7 +143,7 @@ export class GithubController {
     return this.githubService.importRepoDocs(user.id, id, body);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('integration:write')
   @Post('repos/:id/workflows/:workflowId/dispatch')
   @HttpCode(200)
   dispatchWorkflow(
@@ -155,7 +155,7 @@ export class GithubController {
     return this.githubService.dispatchWorkflow(user.id, id, workflowId, body);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('integration:write')
   @Post('repos/:id/runs/:runId/rerun')
   @HttpCode(200)
   rerunWorkflowRun(
@@ -166,7 +166,7 @@ export class GithubController {
     return this.githubService.rerunWorkflowRun(user.id, id, runId, false);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('integration:write')
   @Post('repos/:id/runs/:runId/rerun-failed')
   @HttpCode(200)
   rerunFailedJobs(
@@ -177,7 +177,7 @@ export class GithubController {
     return this.githubService.rerunWorkflowRun(user.id, id, runId, true);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('integration:write')
   @Delete('repos/:id')
   remove(@Param('id') id: string) {
     return this.githubService.remove(id);

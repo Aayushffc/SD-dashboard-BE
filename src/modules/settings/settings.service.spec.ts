@@ -35,7 +35,7 @@ describe('SettingsService', () => {
 
   it('returns fallback workspace defaults and env integration status when no row exists', async () => {
     mockPrisma.workspaceSetting.findUnique.mockResolvedValue(null);
-    mockPrisma.user.findMany.mockResolvedValue([{ id: 'u1', name: 'Admin', role: 'ADMIN' }]);
+    mockPrisma.user.findMany.mockResolvedValue([{ id: 'u1', name: 'Admin', roleAssignments: [] }]);
     mockConfigService.get.mockImplementation((key: string) => {
       const env: Record<string, string> = {
         'integrations.githubClientId': 'gh-id',
@@ -67,8 +67,8 @@ describe('SettingsService', () => {
   it('upserts workspace settings on updateSettings', async () => {
     const dto = {
       workspaceName: 'Platform Ops',
-      organizationName: 'Acme',
-    } as never;
+      currentPhase: 'Phase 1',
+    };
     mockPrisma.workspaceSetting.upsert.mockResolvedValue({ id: 'default', ...dto });
 
     const result = await service.updateSettings(dto);

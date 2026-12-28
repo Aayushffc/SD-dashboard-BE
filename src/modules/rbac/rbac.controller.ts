@@ -8,7 +8,7 @@ import {
   Post,
   Put,
 } from '@nestjs/common';
-import { Roles } from '../../common/decorators/roles.decorator.js';
+import { RequirePermission } from '../../common/decorators/permissions.decorator.js';
 import { type CreateRoleDto, createRoleSchema } from './dto/create-role.dto.js';
 import {
   type SetRolePermissionsDto,
@@ -30,25 +30,25 @@ export class RbacController {
     return this.rbacService.findPermissions();
   }
 
-  @Roles('ADMIN')
+  @RequirePermission('settings:manage')
   @Get('roles')
   findRoles() {
     return this.rbacService.findRoles();
   }
 
-  @Roles('ADMIN')
+  @RequirePermission('settings:manage')
   @Get('roles/:id')
   findRole(@Param('id') id: string) {
     return this.rbacService.findRole(id);
   }
 
-  @Roles('ADMIN')
+  @RequirePermission('settings:manage')
   @Post('roles')
   createRole(@Body({ schema: createRoleSchema }) body: CreateRoleDto) {
     return this.rbacService.createRole(body);
   }
 
-  @Roles('ADMIN')
+  @RequirePermission('settings:manage')
   @Patch('roles/:id')
   updateRole(
     @Param('id') id: string,
@@ -57,19 +57,19 @@ export class RbacController {
     return this.rbacService.updateRole(id, body);
   }
 
-  @Roles('ADMIN')
+  @RequirePermission('settings:manage')
   @Delete('roles/:id')
   deleteRole(@Param('id') id: string) {
     return this.rbacService.deleteRole(id);
   }
 
-  @Roles('ADMIN')
+  @RequirePermission('settings:manage')
   @Get('roles/:id/permissions')
   findRolePermissions(@Param('id') id: string) {
     return this.rbacService.findRolePermissions(id);
   }
 
-  @Roles('ADMIN')
+  @RequirePermission('settings:manage')
   @Put('roles/:id/permissions')
   setRolePermissions(
     @Param('id') id: string,
@@ -78,13 +78,13 @@ export class RbacController {
     return this.rbacService.setRolePermissions(id, body);
   }
 
-  @Roles('ADMIN')
+  @RequirePermission('settings:manage')
   @Get('users/:id/roles')
   findUserRoles(@Param('id') id: string) {
     return this.rbacService.findUserRoles(id);
   }
 
-  @Roles('ADMIN')
+  @RequirePermission('settings:manage')
   @Put('users/:id/roles')
   setUserRoles(
     @Param('id') id: string,

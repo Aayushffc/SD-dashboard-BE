@@ -5,10 +5,16 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service.js';
+import { PermissionsService } from './permissions.service.js';
 import { RbacService } from './rbac.service.js';
 
 describe('RbacService', () => {
   let service: RbacService;
+
+  const mockPermissions = {
+    getForUser: vi.fn(),
+    clearCache: vi.fn(),
+  };
 
   const mockPrisma = {
     permission: {
@@ -44,6 +50,7 @@ describe('RbacService', () => {
       providers: [
         RbacService,
         { provide: PrismaService, useValue: mockPrisma },
+        { provide: PermissionsService, useValue: mockPermissions },
       ],
     }).compile();
 

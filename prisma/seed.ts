@@ -31,67 +31,7 @@ async function main() {
     },
   });
 
-  // 2. Seed Users across RBAC roles
-  const admin = await prisma.user.upsert({
-    where: { email: "admin@engops.local" },
-    update: { name: "Admin" },
-    create: {
-      name: "Admin",
-      email: "admin@engops.local",
-      passwordHash: defaultPasswordHash,
-      role: "ADMIN",
-      designation: "Principal Platform Architect",
-      responsibilities:
-        "Overall platform architecture, security governance, infrastructure direction, and Phase 0 foundation oversight.",
-      isActive: true,
-    },
-  });
-
-  const pm = await prisma.user.upsert({
-    where: { email: "pm@engops.local" },
-    update: { name: "Project Manager" },
-    create: {
-      name: "Project Manager",
-      email: "pm@engops.local",
-      passwordHash: defaultPasswordHash,
-      role: "PROJECT_MANAGER",
-      designation: "Engineering Operations Lead",
-      responsibilities:
-        "Roadmap planning, release coordination, requirement triage, and cross-team operational workflows.",
-      isActive: true,
-    },
-  });
-
-  const engineer = await prisma.user.upsert({
-    where: { email: "engineer@engops.local" },
-    update: { name: "Team Member" },
-    create: {
-      name: "Team Member",
-      email: "engineer@engops.local",
-      passwordHash: defaultPasswordHash,
-      role: "TEAM_MEMBER",
-      designation: "Senior Full-Stack Engineer",
-      responsibilities:
-        "Core web application implementation, database schema, integrations, and QA automation tooling.",
-      isActive: true,
-    },
-  });
-
-  await prisma.user.upsert({
-    where: { email: "viewer@engops.local" },
-    update: { name: "Viewer" },
-    create: {
-      name: "Viewer",
-      email: "viewer@engops.local",
-      passwordHash: defaultPasswordHash,
-      role: "VIEWER",
-      designation: "Engineering Stakeholder",
-      responsibilities: "Reviewing roadmap progress, release readiness, and engineering insights.",
-      isActive: true,
-    },
-  });
-
-  // 2b. Seed RBAC: permission catalogue, system roles, and user-role backfill
+  // 2. Seed RBAC: permission catalogue, system roles, and default user assignments
   const permissionsSeed = [
     { key: "workspace:read", module: "workspace", description: "View the workspace and its content." },
     { key: "module:write", module: "modules", description: "Create and edit modules and submodules." },
@@ -103,6 +43,11 @@ async function main() {
     { key: "roadmap:write", module: "roadmap", description: "Create and edit roadmap releases and milestones." },
     { key: "team:manage", module: "users", description: "Manage users and role assignments." },
     { key: "settings:manage", module: "settings", description: "Manage workspace settings and RBAC." },
+    { key: "scheduler:write", module: "scheduler", description: "Create and edit schedules, templates, destinations, and automation rules." },
+    { key: "scheduler:approve", module: "scheduler", description: "Approve, delete, or cancel scheduled deliveries." },
+    { key: "release:write", module: "releases", description: "Create and edit releases, changes, notes, and templates." },
+    { key: "release:approve", module: "releases", description: "Approve, publish, and delete releases." },
+    { key: "integration:write", module: "integrations", description: "Connect and manage GitHub, Azure DevOps, and AI integrations." },
   ];
 
   const permissionMap: Record<string, string> = {};
@@ -132,6 +77,11 @@ async function main() {
         "decision:write",
         "documentation:write",
         "roadmap:write",
+        "scheduler:write",
+        "scheduler:approve",
+        "release:write",
+        "release:approve",
+        "integration:write",
       ],
     },
     {
@@ -144,6 +94,9 @@ async function main() {
         "task:write",
         "decision:write",
         "documentation:write",
+        "scheduler:write",
+        "release:write",
+        "integration:write",
       ],
     },
     {
@@ -176,27 +129,68 @@ async function main() {
     });
   }
 
-  // Backfill user-role links from the legacy User.role enum (idempotent).
-  const legacyRoleToName: Record<string, string> = {
-    ADMIN: "Admin",
-    PROJECT_MANAGER: "Project Manager",
-    TEAM_MEMBER: "Team Member",
-    VIEWER: "Viewer",
-  };
-  const legacyUsers = await prisma.user.findMany({
-    select: { id: true, role: true },
-  });
-  for (const user of legacyUsers) {
-    const roleName = legacyRoleToName[user.role];
-    if (!roleName) continue;
+  // Seed default users and assign their system roles (clean slate, no backfill).
+  const usersSeed = [
+    {
+      email: "admin@engops.local",
+      name: "Admin",
+      role: "Admin",
+      designation: "Principal Platform Architect",
+      responsibilities:
+        "Overall platform architecture, security governance, infrastructure direction, and Phase 0 foundation oversight.",
+    },
+    {
+      email: "pm@engops.local",
+      name: "Project Manager",
+      role: "Project Manager",
+      designation: "Engineering Operations Lead",
+      responsibilities:
+        "Roadmap planning, release coordination, requirement triage, and cross-team operational workflows.",
+    },
+    {
+      email: "engineer@engops.local",
+      name: "Team Member",
+      role: "Team Member",
+      designation: "Senior Full-Stack Engineer",
+      responsibilities:
+        "Core web application implementation, database schema, integrations, and QA automation tooling.",
+    },
+    {
+      email: "viewer@engops.local",
+      name: "Viewer",
+      role: "Viewer",
+      designation: "Engineering Stakeholder",
+      responsibilities: "Reviewing roadmap progress, release readiness, and engineering insights.",
+    },
+  ];
+
+  const seededUsers: Record<string, { id: string }> = {};
+  for (const seedUser of usersSeed) {
+    const saved = await prisma.user.upsert({
+      where: { email: seedUser.email },
+      update: { name: seedUser.name },
+      create: {
+        name: seedUser.name,
+        email: seedUser.email,
+        passwordHash: defaultPasswordHash,
+        designation: seedUser.designation,
+        responsibilities: seedUser.responsibilities,
+        isActive: true,
+      },
+    });
+    seededUsers[seedUser.role] = saved;
+
     await prisma.userRoleAssignment.upsert({
       where: {
-        userId_roleId: { userId: user.id, roleId: systemRoleMap[roleName] },
+        userId_roleId: { userId: saved.id, roleId: systemRoleMap[seedUser.role] },
       },
       update: {},
-      create: { userId: user.id, roleId: systemRoleMap[roleName] },
+      create: { userId: saved.id, roleId: systemRoleMap[seedUser.role] },
     });
   }
+  const admin = seededUsers.Admin;
+  const pm = seededUsers["Project Manager"];
+  const engineer = seededUsers["Team Member"];
 
   // 3. Seed Roadmap Releases (R1 - R5)
   const releasesData = [

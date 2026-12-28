@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import type { RequestUser } from '../../../common/interfaces/request-user.interface.js';
 import { PrismaService } from '../../../database/prisma.service.js';
+import { PermissionsService } from '../../rbac/permissions.service.js';
 
 export interface JwtPayload {
   sub: string;
@@ -15,6 +16,7 @@ export class JwtBearerStrategy {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
     private readonly prisma: PrismaService,
+    private readonly permissionsService: PermissionsService,
   ) {}
 
   async verifyToken(token: string): Promise<RequestUser> {
@@ -40,7 +42,6 @@ export class JwtBearerStrategy {
         id: true,
         name: true,
         email: true,
-        role: true,
         designation: true,
         isActive: true,
       },
@@ -50,6 +51,9 @@ export class JwtBearerStrategy {
       throw new UnauthorizedException('Account not found or inactive');
     }
 
-    return user;
+    return {
+      ...user,
+      permissions: await this.permissionsService.getForUser(user.id),
+    };
   }
 }

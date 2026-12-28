@@ -9,6 +9,7 @@ import type { CreateRoleDto } from './dto/create-role.dto.js';
 import type { SetRolePermissionsDto } from './dto/set-role-permissions.dto.js';
 import type { SetUserRolesDto } from './dto/set-user-roles.dto.js';
 import type { UpdateRoleDto } from './dto/update-role.dto.js';
+import { PermissionsService } from './permissions.service.js';
 
 const ROLE_PUBLIC_SELECT = {
   id: true,
@@ -22,7 +23,10 @@ const ROLE_PUBLIC_SELECT = {
 
 @Injectable()
 export class RbacService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly permissionsService: PermissionsService,
+  ) {}
 
   // ---------------------------------------------------------------- permissions
 
@@ -73,6 +77,7 @@ export class RbacService {
       }),
     ]);
 
+    this.permissionsService.clearCache();
     return this.findRolePermissions(role.id);
   }
 
@@ -148,7 +153,7 @@ export class RbacService {
       }
     }
 
-    return this.prisma.role.update({
+    const updated = await this.prisma.role.update({
       where: { id },
       data: {
         ...(dto.name !== undefined ? { name: dto.name } : {}),
@@ -159,6 +164,11 @@ export class RbacService {
       },
       select: ROLE_PUBLIC_SELECT,
     });
+    // isActive affects effective permissions for every user holding this role.
+    if (dto.isActive !== undefined) {
+      this.permissionsService.clearCache();
+    }
+    return updated;
   }
 
   async deleteRole(id: string) {
@@ -175,6 +185,7 @@ export class RbacService {
       );
     }
     await this.prisma.role.delete({ where: { id } });
+    this.permissionsService.clearCache();
   }
 
   // ---------------------------------------------------------------- user roles
@@ -219,6 +230,7 @@ export class RbacService {
       }),
     ]);
 
+    this.permissionsService.clearCache(userId);
     return this.findUserRoles(userId);
   }
 

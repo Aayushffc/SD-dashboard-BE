@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post } from '@nestjs/common';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
-import { Roles } from '../../common/decorators/roles.decorator.js';
+import { RequirePermission } from '../../common/decorators/permissions.decorator.js';
 import type { RequestUser } from '../../common/interfaces/request-user.interface.js';
 import {
   type FunctionalitiesListDto,
@@ -36,7 +36,7 @@ export class PlatformModulesController {
     return this.modulesService.getDetail(id);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('module:write')
   @Post()
   create(
     @CurrentUser() user: RequestUser,
@@ -45,7 +45,7 @@ export class PlatformModulesController {
     return this.modulesService.create(user.id, body);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('module:write')
   @Patch(':id')
   update(
     @CurrentUser() user: RequestUser,
@@ -55,7 +55,7 @@ export class PlatformModulesController {
     return this.modulesService.update(user.id, id, body);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('module:write')
   @Patch(':id/quick-fields')
   updateQuickFields(
     @CurrentUser() user: RequestUser,
@@ -65,7 +65,7 @@ export class PlatformModulesController {
     return this.modulesService.updateQuickFields(user.id, id, body);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('module:write')
   @Patch(':id/technical')
   updateTechnical(
     @CurrentUser() user: RequestUser,
@@ -75,7 +75,7 @@ export class PlatformModulesController {
     return this.modulesService.updateTechnical(user.id, id, body);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('module:write')
   @Patch(':id/functionalities')
   updateFunctionalities(
     @CurrentUser() user: RequestUser,
@@ -85,13 +85,13 @@ export class PlatformModulesController {
     return this.modulesService.updateFunctionalities(user.id, id, body);
   }
 
-  @Roles('ADMIN')
+  @RequirePermission('module:delete')
   @Delete(':id')
   remove(@CurrentUser() user: RequestUser, @Param('id') id: string) {
     return this.modulesService.remove(user.id, id);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('module:write')
   @Post(':id/submodules')
   createSubmodule(
     @CurrentUser() user: RequestUser,
@@ -101,7 +101,7 @@ export class PlatformModulesController {
     return this.modulesService.createSubmodule(user.id, id, body);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('module:write')
   @Patch(':id/submodules/:submoduleId')
   updateSubmodule(
     @CurrentUser() user: RequestUser,
@@ -112,7 +112,7 @@ export class PlatformModulesController {
     return this.modulesService.updateSubmodule(user.id, id, submoduleId, body);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('module:delete')
   @Delete(':id/submodules/:submoduleId')
   removeSubmodule(
     @CurrentUser() user: RequestUser,
@@ -122,7 +122,7 @@ export class PlatformModulesController {
     return this.modulesService.removeSubmodule(user.id, id, submoduleId);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('requirement:write')
   @Post(':id/requirements')
   createScopedRequirement(
     @CurrentUser() user: RequestUser,
@@ -132,7 +132,7 @@ export class PlatformModulesController {
     return this.modulesService.createScopedRequirement(user.id, id, body);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('task:write')
   @Post(':id/tasks')
   createScopedTask(
     @CurrentUser() user: RequestUser,
@@ -142,7 +142,7 @@ export class PlatformModulesController {
     return this.modulesService.createScopedTask(user.id, id, body);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('decision:write')
   @Post(':id/decisions')
   createScopedDecision(
     @CurrentUser() user: RequestUser,

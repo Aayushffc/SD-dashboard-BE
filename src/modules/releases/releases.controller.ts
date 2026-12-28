@@ -9,10 +9,9 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
-import { UserRole } from '@prisma/client';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import { Public } from '../../common/decorators/public.decorator.js';
-import { Roles } from '../../common/decorators/roles.decorator.js';
+import { RequirePermission } from '../../common/decorators/permissions.decorator.js';
 import type { RequestUser } from '../../common/interfaces/request-user.interface.js';
 import {
   addManualChangeSchema,
@@ -67,7 +66,7 @@ export class ReleasesController {
   }
 
   @Post('templates')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('release:write')
   createTemplate(
     @Body({ schema: createReleaseTemplateSchema }) body: CreateReleaseTemplateDto,
     @CurrentUser() user: RequestUser,
@@ -76,7 +75,7 @@ export class ReleasesController {
   }
 
   @Patch('templates/:templateId')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('release:write')
   updateTemplate(
     @Param('templateId') templateId: string,
     @Body({ schema: updateReleaseTemplateSchema }) body: UpdateReleaseTemplateDto,
@@ -85,7 +84,7 @@ export class ReleasesController {
   }
 
   @Delete('templates/:templateId')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER)
+  @RequirePermission('release:approve')
   deleteTemplate(@Param('templateId') templateId: string) {
     return this.releasesService.deleteTemplate(templateId);
   }
@@ -115,7 +114,7 @@ export class ReleasesController {
   }
 
   @Patch('repositories/:repoId/automation')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('release:write')
   updateRepoAutomation(
     @Param('repoId') repoId: string,
     @Body({ schema: repoAutomationSchema }) body: RepoAutomationDto,
@@ -125,7 +124,7 @@ export class ReleasesController {
   }
 
   @Post('from-pr')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('release:write')
   createFromPr(
     @Body({ schema: createReleaseFromPrSchema }) body: CreateReleaseFromPrDto,
     @CurrentUser() user: RequestUser,
@@ -153,7 +152,7 @@ export class ReleasesController {
   }
 
   @Post()
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('release:write')
   createRelease(
     @Body({ schema: createReleaseSchema }) body: CreateReleaseDto,
     @CurrentUser() user: RequestUser,
@@ -162,7 +161,7 @@ export class ReleasesController {
   }
 
   @Patch(':id')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('release:write')
   updateRelease(
     @Param('id') id: string,
     @Body({ schema: updateReleaseSchema }) body: UpdateReleaseDto,
@@ -172,13 +171,13 @@ export class ReleasesController {
   }
 
   @Delete(':id')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER)
+  @RequirePermission('release:approve')
   deleteRelease(@Param('id') id: string) {
     return this.releasesService.deleteRelease(id);
   }
 
   @Post(':id/collect-changes')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('release:write')
   collectChanges(
     @Param('id') id: string,
     @Body({ schema: collectChangesSchema }) body: CollectChangesDto,
@@ -188,7 +187,7 @@ export class ReleasesController {
   }
 
   @Post(':id/changes')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('release:write')
   addManualChange(
     @Param('id') id: string,
     @Body({ schema: addManualChangeSchema }) body: AddManualChangeDto,
@@ -198,7 +197,7 @@ export class ReleasesController {
   }
 
   @Patch(':id/changes/:changeId')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('release:write')
   updateChange(
     @Param('id') id: string,
     @Param('changeId') changeId: string,
@@ -208,13 +207,13 @@ export class ReleasesController {
   }
 
   @Delete(':id/changes/:changeId')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('release:write')
   deleteChange(@Param('id') id: string, @Param('changeId') changeId: string) {
     return this.releasesService.deleteChange(id, changeId);
   }
 
   @Post(':id/generate-notes')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('release:write')
   generateNotes(
     @Param('id') id: string,
     @Body({ schema: generateNotesSchema }) body: GenerateNotesDto,
@@ -224,7 +223,7 @@ export class ReleasesController {
   }
 
   @Patch(':id/notes/:noteId')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('release:write')
   updateNote(
     @Param('id') id: string,
     @Param('noteId') noteId: string,
@@ -235,13 +234,13 @@ export class ReleasesController {
   }
 
   @Post(':id/submit-review')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('release:write')
   submitForReview(@Param('id') id: string, @CurrentUser() user: RequestUser) {
     return this.releasesService.submitForReview(id, user.id);
   }
 
   @Post(':id/approve')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER)
+  @RequirePermission('release:approve')
   decideApproval(
     @Param('id') id: string,
     @Body({ schema: approvalDecisionSchema }) body: ApprovalDecisionDto,
@@ -251,7 +250,7 @@ export class ReleasesController {
   }
 
   @Post(':id/publish')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('release:write')
   publishRelease(
     @Param('id') id: string,
     @Body({ schema: publishReleaseSchema }) body: PublishReleaseDto,
@@ -261,7 +260,7 @@ export class ReleasesController {
   }
 
   @Post(':id/publications/:publicationId/retry')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('release:write')
   retryPublication(
     @Param('id') id: string,
     @Param('publicationId') publicationId: string,

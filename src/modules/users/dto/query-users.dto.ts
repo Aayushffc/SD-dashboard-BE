@@ -1,9 +1,8 @@
 import { z } from 'zod';
-import { userRoleSchema } from './create-user.dto.js';
 
 export const queryUsersSchema = z.object({
   search: z.string().trim().optional(),
-  role: userRoleSchema.optional(),
+  roleId: z.string().trim().optional(),
   activeOnly: z.stringbool().optional(),
 });
 

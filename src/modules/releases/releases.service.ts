@@ -303,7 +303,7 @@ export class ReleasesService {
         approvals: {
           orderBy: { createdAt: 'desc' },
           include: {
-            reviewer: { select: { id: true, name: true, role: true } },
+            reviewer: { select: { id: true, name: true } },
           },
         },
         publications: {

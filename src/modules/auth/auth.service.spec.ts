@@ -5,6 +5,7 @@ import { ConfigService } from '@nestjs/config';
 import bcrypt from 'bcryptjs';
 import { AuthService } from './auth.service.js';
 import { PrismaService } from '../../database/prisma.service.js';
+import { PermissionsService } from '../rbac/permissions.service.js';
 
 vi.mock('bcryptjs', () => ({
   default: {
@@ -21,6 +22,12 @@ describe('AuthService', () => {
       create: vi.fn(),
       update: vi.fn(),
     },
+    role: {
+      findUnique: vi.fn(),
+    },
+    userRoleAssignment: {
+      upsert: vi.fn(),
+    },
     account: {
       upsert: vi.fn(),
     },
@@ -34,14 +41,20 @@ describe('AuthService', () => {
     get: vi.fn(),
   };
 
+  const mockPermissions = {
+    getForUser: vi.fn(),
+  };
+
   beforeEach(async () => {
     vi.clearAllMocks();
+    mockPermissions.getForUser.mockResolvedValue(['workspace:read']);
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AuthService,
         { provide: PrismaService, useValue: mockPrisma },
         { provide: JwtService, useValue: mockJwtService },
         { provide: ConfigService, useValue: mockConfigService },
+        { provide: PermissionsService, useValue: mockPermissions },
       ],
     }).compile();
 
@@ -73,7 +86,6 @@ describe('AuthService', () => {
         id: 'u1',
         email: 'a@b.com',
         name: 'Admin',
-        role: 'ADMIN',
         designation: 'Lead',
         isActive: true,
         passwordHash: 'hashed',
@@ -85,12 +97,11 @@ describe('AuthService', () => {
       );
     });
 
-    it('signs and returns JWT payload when credentials are valid', async () => {
+    it('signs and returns JWT payload with resolved permissions when credentials are valid', async () => {
       mockPrisma.user.findUnique.mockResolvedValue({
         id: 'u1',
         email: 'a@b.com',
         name: 'Admin',
-        role: 'ADMIN',
         designation: 'Lead',
         isActive: true,
         passwordHash: 'hashed',
@@ -120,7 +131,7 @@ describe('AuthService', () => {
           id: 'u1',
           email: 'a@b.com',
           name: 'Admin',
-          role: 'ADMIN',
+          permissions: ['workspace:read'],
           designation: 'Lead',
           isActive: true,
         },
@@ -141,17 +152,18 @@ describe('AuthService', () => {
       ).rejects.toThrow(ForbiddenException);
     });
 
-    it('creates a TEAM_MEMBER developer account on first OAuth sign-in and returns JWT', async () => {
+    it('creates a developer account assigned to the Team Member role on first OAuth sign-in', async () => {
       mockConfigService.get.mockReturnValue('expected-secret');
       mockPrisma.user.findUnique.mockResolvedValue(null);
       mockPrisma.user.create.mockResolvedValue({
         id: 'u2',
         email: 'dev@b.com',
         name: 'Dev User',
-        role: 'TEAM_MEMBER',
         designation: 'Developer',
         isActive: true,
       });
+      mockPrisma.role.findUnique.mockResolvedValue({ id: 'role-tm' });
+      mockPrisma.userRoleAssignment.upsert.mockResolvedValue({});
       mockPrisma.account.upsert.mockResolvedValue({});
       mockJwtService.signAsync.mockResolvedValue('oauth-jwt');
 
@@ -166,12 +178,15 @@ describe('AuthService', () => {
         expect.objectContaining({
           data: expect.objectContaining({
             email: 'dev@b.com',
-            role: 'TEAM_MEMBER',
             designation: 'Developer',
           }),
         }),
       );
-      expect(mockPrisma.account.upsert).toHaveBeenCalled();
+      expect(mockPrisma.userRoleAssignment.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { userId_roleId: { userId: 'u2', roleId: 'role-tm' } },
+        }),
+      );
       expect(result.accessToken).toBe('oauth-jwt');
     });
 
@@ -181,7 +196,6 @@ describe('AuthService', () => {
         id: 'u3',
         email: 'disabled@b.com',
         name: 'Disabled',
-        role: 'TEAM_MEMBER',
         designation: 'Developer',
         isActive: false,
       });

@@ -8,6 +8,7 @@ import { JwtService } from '@nestjs/jwt';
 import bcrypt from 'bcryptjs';
 import type { RequestUser } from '../../common/interfaces/request-user.interface.js';
 import { PrismaService } from '../../database/prisma.service.js';
+import { PermissionsService } from '../rbac/permissions.service.js';
 import type { LoginDto } from './dto/login.dto.js';
 import type { OAuthSyncDto } from './dto/oauth-sync.dto.js';
 
@@ -21,6 +22,7 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
+    private readonly permissionsService: PermissionsService,
   ) {}
 
   async login(dto: LoginDto): Promise<{ accessToken: string; user: RequestUser }> {
@@ -32,7 +34,6 @@ export class AuthService {
         name: true,
         email: true,
         passwordHash: true,
-        role: true,
         designation: true,
         isActive: true,
       },
@@ -51,7 +52,7 @@ export class AuthService {
       id: found.id,
       name: found.name,
       email: found.email,
-      role: found.role,
+      permissions: await this.permissionsService.getForUser(found.id),
       designation: found.designation,
       isActive: found.isActive,
     };
@@ -76,7 +77,6 @@ export class AuthService {
         id: true,
         name: true,
         email: true,
-        role: true,
         designation: true,
         isActive: true,
       },
@@ -87,7 +87,6 @@ export class AuthService {
         data: {
           email,
           name: dto.name || email.split('@')[0],
-          role: 'TEAM_MEMBER',
           designation: 'Developer',
           isActive: true,
         },
@@ -95,13 +94,27 @@ export class AuthService {
           id: true,
           name: true,
           email: true,
-          role: true,
           designation: true,
           isActive: true,
         },
       });
     } else if (!existing.isActive) {
       throw new UnauthorizedException('Account is inactive');
+    }
+
+    // New OAuth users start on the system "Team Member" role.
+    const defaultRole = await this.prisma.role.findUnique({
+      where: { name: 'Team Member' },
+      select: { id: true },
+    });
+    if (defaultRole) {
+      await this.prisma.userRoleAssignment.upsert({
+        where: {
+          userId_roleId: { userId: existing.id, roleId: defaultRole.id },
+        },
+        update: {},
+        create: { userId: existing.id, roleId: defaultRole.id },
+      });
     }
 
     await this.prisma.account.upsert({
@@ -120,8 +133,17 @@ export class AuthService {
       },
     });
 
-    const accessToken = await this.signAccessToken(existing);
-    return { accessToken, user: existing };
+    const user: RequestUser = {
+      id: existing.id,
+      name: existing.name,
+      email: existing.email,
+      permissions: await this.permissionsService.getForUser(existing.id),
+      designation: existing.designation,
+      isActive: existing.isActive,
+    };
+
+    const accessToken = await this.signAccessToken(user);
+    return { accessToken, user };
   }
 
   private async signAccessToken(user: RequestUser): Promise<string> {

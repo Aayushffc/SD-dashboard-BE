@@ -47,7 +47,7 @@ describe('AuthController', () => {
   });
 
   it('returns the authenticated user on me', () => {
-    const user = { id: 'u1', email: 'a@b.com', name: 'Admin', role: 'ADMIN' } as never;
+    const user = { id: 'u1', email: 'a@b.com', name: 'Admin', permissions: [] } as never;
 
     expect(controller.me(user)).toEqual({ user });
   });

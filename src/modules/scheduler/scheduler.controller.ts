@@ -7,9 +7,8 @@ import {
   Patch,
   Post,
 } from '@nestjs/common';
-import { UserRole } from '@prisma/client';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
-import { Roles } from '../../common/decorators/roles.decorator.js';
+import { RequirePermission } from '../../common/decorators/permissions.decorator.js';
 import type { RequestUser } from '../../common/interfaces/request-user.interface.js';
 import {
   createAutomationRuleSchema,
@@ -51,7 +50,7 @@ export class SchedulerController {
   }
 
   @Post('templates')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('scheduler:write')
   createTemplate(
     @Body({ schema: createTemplateSchema }) body: CreateTemplateDto,
     @CurrentUser() user: RequestUser,
@@ -60,7 +59,7 @@ export class SchedulerController {
   }
 
   @Patch('templates/:id')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('scheduler:write')
   updateTemplate(
     @Param('id') id: string,
     @Body({ schema: updateTemplateSchema }) body: UpdateTemplateDto,
@@ -69,7 +68,7 @@ export class SchedulerController {
   }
 
   @Delete('templates/:id')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER)
+  @RequirePermission('scheduler:approve')
   deleteTemplate(@Param('id') id: string) {
     return this.scheduler.deleteTemplate(id);
   }
@@ -81,7 +80,7 @@ export class SchedulerController {
   }
 
   @Post('destinations')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('scheduler:write')
   createDestination(
     @Body({ schema: createDestinationSchema }) body: CreateDestinationDto,
     @CurrentUser() user: RequestUser,
@@ -90,7 +89,7 @@ export class SchedulerController {
   }
 
   @Patch('destinations/:id')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('scheduler:write')
   updateDestination(
     @Param('id') id: string,
     @Body({ schema: updateDestinationSchema }) body: UpdateDestinationDto,
@@ -99,14 +98,14 @@ export class SchedulerController {
   }
 
   @Delete('destinations/:id')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER)
+  @RequirePermission('scheduler:approve')
   deleteDestination(@Param('id') id: string) {
     return this.scheduler.deleteDestination(id);
   }
 
   // Schedules
   @Post('schedules')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('scheduler:write')
   createSchedule(
     @Body({ schema: createScheduleSchema }) body: CreateScheduleDto,
     @CurrentUser() user: RequestUser,
@@ -115,7 +114,7 @@ export class SchedulerController {
   }
 
   @Patch('schedules/:id')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('scheduler:write')
   updateSchedule(
     @Param('id') id: string,
     @Body({ schema: updateScheduleSchema }) body: UpdateScheduleDto,
@@ -124,44 +123,44 @@ export class SchedulerController {
   }
 
   @Post('schedules/:id/pause')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('scheduler:write')
   pauseSchedule(@Param('id') id: string) {
     return this.scheduler.pauseSchedule(id);
   }
 
   @Post('schedules/:id/resume')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('scheduler:write')
   resumeSchedule(@Param('id') id: string) {
     return this.scheduler.resumeSchedule(id);
   }
 
   @Post('schedules/:id/skip-next')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('scheduler:write')
   skipNext(@Param('id') id: string) {
     return this.scheduler.skipNextOccurrence(id);
   }
 
   @Post('schedules/:id/duplicate')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('scheduler:write')
   duplicateSchedule(@Param('id') id: string, @CurrentUser() user: RequestUser) {
     return this.scheduler.duplicateSchedule(id, user.id);
   }
 
   @Post('schedules/:id/run-now')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('scheduler:write')
   runScheduleNow(@Param('id') id: string, @CurrentUser() user: RequestUser) {
     return this.scheduler.runScheduleNow(id, user.id);
   }
 
   @Delete('schedules/:id')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER)
+  @RequirePermission('scheduler:approve')
   deleteSchedule(@Param('id') id: string) {
     return this.scheduler.deleteSchedule(id);
   }
 
   // Ad-hoc Delivery & Delivery Center Actions
   @Post('deliveries/trigger')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('scheduler:write')
   triggerAdHoc(
     @Body({ schema: triggerDeliverySchema }) body: TriggerDeliveryDto,
     @CurrentUser() user: RequestUser,
@@ -170,26 +169,26 @@ export class SchedulerController {
   }
 
   @Post('deliveries/:id/approve')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER)
+  @RequirePermission('scheduler:approve')
   approveDelivery(@Param('id') id: string, @CurrentUser() user: RequestUser) {
     return this.scheduler.approveExecution(id, user.id);
   }
 
   @Post('deliveries/:id/retry')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('scheduler:write')
   retryDelivery(@Param('id') id: string) {
     return this.scheduler.retryExecution(id);
   }
 
   @Post('deliveries/:id/cancel')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('scheduler:write')
   cancelDelivery(@Param('id') id: string) {
     return this.scheduler.cancelExecution(id);
   }
 
   // Event-Triggered Automation Rules
   @Post('rules')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('scheduler:write')
   createAutomationRule(
     @Body({ schema: createAutomationRuleSchema }) body: CreateAutomationRuleDto,
     @CurrentUser() user: RequestUser,
@@ -198,7 +197,7 @@ export class SchedulerController {
   }
 
   @Patch('rules/:id')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('scheduler:write')
   updateAutomationRule(
     @Param('id') id: string,
     @Body({ schema: updateAutomationRuleSchema }) body: UpdateAutomationRuleDto,
@@ -207,13 +206,13 @@ export class SchedulerController {
   }
 
   @Delete('rules/:id')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER)
+  @RequirePermission('scheduler:approve')
   deleteAutomationRule(@Param('id') id: string) {
     return this.scheduler.deleteAutomationRule(id);
   }
 
   @Post('events/trigger')
-  @Roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.TEAM_MEMBER)
+  @RequirePermission('scheduler:write')
   triggerAutomationEvent(
     @Body({ schema: triggerAutomationEventSchema }) body: TriggerAutomationEventDto,
     @CurrentUser() user: RequestUser,

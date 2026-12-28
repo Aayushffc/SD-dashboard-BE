@@ -54,7 +54,7 @@ export class PlatformModulesService {
       this.prisma.user.findMany({
         where: { isActive: true },
         orderBy: { name: 'asc' },
-        select: { id: true, name: true, role: true },
+        select: { id: true, name: true, roleAssignments: { include: { role: { select: { id: true, name: true } } } } },
       }),
       this.prisma.release.findMany({
         orderBy: { sortOrder: 'asc' },
@@ -116,7 +116,7 @@ export class PlatformModulesService {
       this.prisma.user.findMany({
         where: { isActive: true },
         orderBy: { name: 'asc' },
-        select: { id: true, name: true, role: true },
+        select: { id: true, name: true, roleAssignments: { include: { role: { select: { id: true, name: true } } } } },
       }),
       this.prisma.release.findMany({
         orderBy: { sortOrder: 'asc' },

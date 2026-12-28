@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post } from '@nestjs/common';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
-import { Roles } from '../../common/decorators/roles.decorator.js';
+import { RequirePermission } from '../../common/decorators/permissions.decorator.js';
 import type { RequestUser } from '../../common/interfaces/request-user.interface.js';
 import { type ProjectDto, projectSchema } from './dto/project.dto.js';
 import { ProjectsService } from './projects.service.js';
@@ -19,7 +19,7 @@ export class ProjectsController {
     return this.projectsService.getProjectById(id);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('module:write')
   @Post()
   create(
     @CurrentUser() user: RequestUser,
@@ -28,7 +28,7 @@ export class ProjectsController {
     return this.projectsService.create(user.id, body);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('module:write')
   @Patch(':id')
   update(
     @Param('id') id: string,
@@ -37,7 +37,7 @@ export class ProjectsController {
     return this.projectsService.update(id, body);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('module:write')
   @Delete(':id')
   remove(@Param('id') id: string) {
     return this.projectsService.remove(id);

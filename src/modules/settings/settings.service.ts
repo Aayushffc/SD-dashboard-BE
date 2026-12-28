@@ -19,9 +19,11 @@ export class SettingsService {
           id: true,
           name: true,
           email: true,
-          role: true,
           designation: true,
           isActive: true,
+          roleAssignments: {
+            include: { role: { select: { id: true, name: true, isActive: true } } },
+          },
         },
       }),
     ]);

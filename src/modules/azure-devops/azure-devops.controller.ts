@@ -12,7 +12,7 @@ import {
 import type { Response } from 'express';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import { Public } from '../../common/decorators/public.decorator.js';
-import { Roles } from '../../common/decorators/roles.decorator.js';
+import { RequirePermission } from '../../common/decorators/permissions.decorator.js';
 import type { RequestUser } from '../../common/interfaces/request-user.interface.js';
 import {
   type AzureConnectDto,
@@ -57,7 +57,7 @@ export class AzureDevopsController {
     res.redirect(redirectUrl);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('integration:write')
   @Delete('accounts/:id')
   removeConnectedAccount(
     @CurrentUser() user: RequestUser,
@@ -66,7 +66,7 @@ export class AzureDevopsController {
     return this.azureService.removeConnectedAccount(user.id, id);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('integration:write')
   @Post('discover')
   @HttpCode(200)
   discoverProjects(
@@ -76,7 +76,7 @@ export class AzureDevopsController {
     return this.azureService.discoverProjects(user.id, body);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('integration:write')
   @Post('connect')
   @HttpCode(200)
   connectAndSync(
@@ -86,7 +86,7 @@ export class AzureDevopsController {
     return this.azureService.connectAndSync(user.id, body);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('integration:write')
   @Delete('connections/:id')
   removeConnection(@Param('id') id: string) {
     return this.azureService.removeConnection(id);

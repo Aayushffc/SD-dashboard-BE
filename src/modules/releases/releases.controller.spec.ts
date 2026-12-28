@@ -32,7 +32,7 @@ describe('ReleasesController', () => {
     retryPublication: vi.fn(),
   };
 
-  const user = { id: 'u1', email: 'a@b.com', role: 'ADMIN' } as never;
+  const user = { id: 'u1', email: 'a@b.com', permissions: [] } as never;
 
   beforeEach(async () => {
     vi.clearAllMocks();

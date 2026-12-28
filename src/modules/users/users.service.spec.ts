@@ -1,6 +1,7 @@
 import { Test, type TestingModule } from '@nestjs/testing';
 import { NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service.js';
+import { PermissionsService } from '../rbac/permissions.service.js';
 import { UsersService } from './users.service.js';
 
 describe('UsersService', () => {
@@ -13,6 +14,19 @@ describe('UsersService', () => {
       create: vi.fn(),
       update: vi.fn(),
     },
+    role: {
+      findMany: vi.fn(),
+    },
+    userRoleAssignment: {
+      deleteMany: vi.fn(),
+      createMany: vi.fn(),
+    },
+    $transaction: vi.fn(),
+  };
+
+  const mockPermissions = {
+    getForUser: vi.fn(),
+    clearCache: vi.fn(),
   };
 
   beforeEach(async () => {
@@ -21,19 +35,26 @@ describe('UsersService', () => {
       providers: [
         UsersService,
         { provide: PrismaService, useValue: mockPrisma },
+        { provide: PermissionsService, useValue: mockPermissions },
       ],
     }).compile();
 
     service = module.get<UsersService>(UsersService);
   });
 
-  it('should return users list', async () => {
+  it('should return users list with roles', async () => {
     mockPrisma.user.findMany.mockResolvedValue([
-      { id: 'u1', name: 'Aarav', email: 'admin@engops.local', role: 'ADMIN' },
+      {
+        id: 'u1',
+        name: 'Aarav',
+        email: 'admin@engops.local',
+        roleAssignments: [{ role: { id: 'r1', name: 'Admin', isActive: true } }],
+      },
     ]);
 
     const result = await service.findAll({ activeOnly: true });
     expect(result).toHaveLength(1);
+    expect(result[0].roles).toEqual([{ id: 'r1', name: 'Admin', isActive: true }]);
     expect(mockPrisma.user.findMany).toHaveBeenCalledTimes(1);
   });
 

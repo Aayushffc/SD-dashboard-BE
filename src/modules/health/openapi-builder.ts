@@ -261,7 +261,7 @@ export function buildOpenApiDocument() {
                 id: 'cm123',
                 name: 'Aayush Soni',
                 email: 'admin@engops.local',
-                role: 'ADMIN',
+                permissions: ['workspace:read', 'settings:manage'],
                 designation: 'Engineering Lead',
               },
             }),
@@ -283,7 +283,7 @@ export function buildOpenApiDocument() {
           responses: {
             '200': jsonResponse('Synced user and JWT', {
               accessToken: 'eyJhbGciOiJIUzI1NiIs...',
-              user: { id: 'cm123', email: 'user@company.com', role: 'TEAM_MEMBER' },
+              user: { id: 'cm123', email: 'user@company.com', permissions: ['workspace:read'] },
             }),
             '401': error401,
           },
@@ -298,7 +298,7 @@ export function buildOpenApiDocument() {
               id: 'cm123',
               name: 'Aayush Soni',
               email: 'admin@engops.local',
-              role: 'ADMIN',
+              permissions: ['workspace:read', 'settings:manage'],
             }),
             '401': error401,
           },
@@ -310,7 +310,7 @@ export function buildOpenApiDocument() {
           summary: 'List workspace users',
           responses: {
             '200': jsonResponse('Array of users', [
-              { id: 'cm123', name: 'Aayush Soni', email: 'admin@engops.local', role: 'ADMIN', isActive: true },
+              { id: 'cm123', name: 'Aayush Soni', email: 'admin@engops.local', roles: [{ id: 'role_1', name: 'Admin' }], isActive: true },
             ]),
             '401': error401,
           },
@@ -322,7 +322,7 @@ export function buildOpenApiDocument() {
             name: 'Jane Doe',
             email: 'jane@company.com',
             password: 'securePassword123',
-            role: 'TEAM_MEMBER',
+            roleIds: ['role_3'],
             designation: 'Backend Engineer',
           }),
           responses: {
@@ -337,12 +337,12 @@ export function buildOpenApiDocument() {
           summary: 'Update user profile or role',
           parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
           requestBody: jsonRequestBody('UpdateUserDto', {
-            role: 'PROJECT_MANAGER',
+            roleIds: ['role_2'],
             designation: 'Tech Lead',
             isActive: true,
           }),
           responses: {
-            '200': jsonResponse('User updated', { id: 'cm456', role: 'PROJECT_MANAGER' }),
+            '200': jsonResponse('User updated', { id: 'cm456', roles: [{ id: 'role_2', name: 'Project Manager' }] }),
             '400': error400,
           },
         },
