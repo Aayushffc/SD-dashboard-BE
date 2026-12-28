@@ -26,6 +26,8 @@ describe('AzureDevopsService', () => {
     },
     azureWorkItem: {
       findMany: vi.fn(),
+      upsert: vi.fn(),
+      count: vi.fn(),
       deleteMany: vi.fn(),
     },
     document: {
@@ -148,5 +150,92 @@ describe('AzureDevopsService', () => {
 
     const result = await service.removeConnection('conn1');
     expect(result).toEqual({ deleted: true, deletedWorkItems: 4 });
+  });
+
+  it('creates parent Azure work items before children and links hierarchy', async () => {
+    mockPrisma.azureDevOpsConnection.findUnique.mockResolvedValue({
+      id: 'az1',
+      projectId: 'p1',
+      organization: 'MechlinTechno',
+      azureProject: 'EngOps',
+    });
+    mockPrisma.account.findMany.mockResolvedValue([]);
+    mockConfigService.get.mockImplementation((key: string) => {
+      if (key === 'integrations.azureDevOpsPat') return 'pat-123';
+      return '';
+    });
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      // 1. workitemtypes discovery
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            value: [
+              {
+                name: 'Feature',
+                fields: [
+                  { referenceName: 'System.Description' },
+                  { referenceName: 'Microsoft.VSTS.Common.Priority' },
+                ],
+              },
+              {
+                name: 'Task',
+                fields: [
+                  { referenceName: 'System.Description' },
+                  { referenceName: 'Microsoft.VSTS.Common.Priority' },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      )
+      // 2. parent Feature created first (even though child appeared first in array)
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: 501,
+            url: 'https://dev.azure.com/MechlinTechno/_apis/wit/workItems/501',
+            fields: { 'System.WorkItemType': 'Feature', 'System.State': 'New', 'System.Title': 'Auth Feature' },
+            _links: { html: { href: 'https://dev.azure.com/MechlinTechno/EngOps/_workitems/edit/501' } },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      )
+      // 3. child Task created second with parent link
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: 502,
+            url: 'https://dev.azure.com/MechlinTechno/_apis/wit/workItems/502',
+            fields: { 'System.WorkItemType': 'Task', 'System.State': 'New', 'System.Title': 'Auth API' },
+            _links: { html: { href: 'https://dev.azure.com/MechlinTechno/EngOps/_workitems/edit/502' } },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+
+    mockPrisma.azureWorkItem.upsert.mockResolvedValue({});
+    mockPrisma.azureWorkItem.count.mockResolvedValue(2);
+    mockPrisma.azureDevOpsConnection.update.mockResolvedValue({});
+
+    const res = await service.createWorkItemsFromAiTickets('u1', {
+      azureConnectionId: 'az1',
+      tickets: [
+        { ref: 'TASK-1', parentRef: 'FEAT-1', workItemType: 'Task', layer: 'BE', title: 'Auth API' },
+        { ref: 'FEAT-1', parentRef: '', workItemType: 'Feature', layer: 'General', title: 'Auth Feature' },
+      ],
+    });
+
+    expect(res.createdCount).toBe(2);
+    expect(res.createdItems[0].externalId).toBe(501);
+    expect(res.createdItems[1]).toMatchObject({
+      ref: 'TASK-1',
+      externalId: 502,
+      parentExternalId: 501,
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    fetchSpy.mockRestore();
   });
 });

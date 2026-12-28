@@ -8,3 +8,11 @@ export const settingsSchema = z.object({
 });
 
 export type SettingsDto = z.infer<typeof settingsSchema>;
+
+export const emailProviderSchema = z.object({
+  activeEmailProvider: z.enum(['NONE', 'SMTP', 'RESEND']).optional(),
+  smtpEnabled: z.boolean().optional(),
+  resendEnabled: z.boolean().optional(),
+});
+
+export type EmailProviderDto = z.infer<typeof emailProviderSchema>;

@@ -8,6 +8,7 @@ describe('SettingsController', () => {
   const mockSettingsService = {
     getSettings: vi.fn(),
     updateSettings: vi.fn(),
+    updateEmailProvider: vi.fn(),
   };
 
   beforeEach(async () => {
@@ -36,5 +37,16 @@ describe('SettingsController', () => {
 
     expect(mockSettingsService.updateSettings).toHaveBeenCalledWith(dto);
     expect(result).toEqual(updated);
+  });
+
+  it('delegates email provider configuration updates to SettingsService', async () => {
+    const dto = { activeEmailProvider: 'RESEND' as const, resendEnabled: true };
+    const expected = { workspace: { activeEmailProvider: 'RESEND', resendEnabled: true } };
+    mockSettingsService.updateEmailProvider.mockResolvedValue(expected);
+
+    const result = await controller.updateEmailProvider(dto);
+
+    expect(mockSettingsService.updateEmailProvider).toHaveBeenCalledWith(dto);
+    expect(result).toEqual(expected);
   });
 });

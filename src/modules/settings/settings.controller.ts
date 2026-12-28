@@ -1,6 +1,11 @@
 import { Body, Controller, Get, Patch } from '@nestjs/common';
 import { Roles } from '../../common/decorators/roles.decorator.js';
-import { type SettingsDto, settingsSchema } from './dto/settings.dto.js';
+import {
+  type EmailProviderDto,
+  emailProviderSchema,
+  type SettingsDto,
+  settingsSchema,
+} from './dto/settings.dto.js';
 import { SettingsService } from './settings.service.js';
 
 @Controller('settings')
@@ -16,5 +21,13 @@ export class SettingsController {
   @Patch()
   updateSettings(@Body({ schema: settingsSchema }) body: SettingsDto) {
     return this.settingsService.updateSettings(body);
+  }
+
+  @Roles('ADMIN')
+  @Patch('email-provider')
+  updateEmailProvider(
+    @Body({ schema: emailProviderSchema }) body: EmailProviderDto,
+  ) {
+    return this.settingsService.updateEmailProvider(body);
   }
 }

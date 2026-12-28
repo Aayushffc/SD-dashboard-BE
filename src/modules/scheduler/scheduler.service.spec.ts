@@ -8,6 +8,9 @@ describe('SchedulerService', () => {
   let service: SchedulerService;
 
   const mockPrisma = {
+    workspaceSetting: {
+      findUnique: vi.fn(),
+    },
     deliveryDestination: {
       findMany: vi.fn(),
     },
@@ -46,23 +49,90 @@ describe('SchedulerService', () => {
     service = module.get<SchedulerService>(SchedulerService);
   });
 
-  it('reports SMTP and Teams webhook status from ConfigService', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('reports SMTP, Resend, and Teams webhook status from ConfigService and WorkspaceSetting', async () => {
+    mockPrisma.workspaceSetting.findUnique.mockResolvedValue({
+      activeEmailProvider: 'RESEND',
+      smtpEnabled: true,
+      resendEnabled: true,
+    });
     mockConfigService.get.mockImplementation((key: string) => {
       const values: Record<string, string> = {
         'integrations.smtpHost': 'smtp.example.com',
         'integrations.smtpUser': 'ops@example.com',
         'integrations.smtpPass': 'secret',
         'integrations.smtpFrom': 'noreply@example.com',
+        'integrations.resendApiKey': 're_123',
+        'integrations.resendFrom': 'EngOps <ops@resend.example.com>',
         'integrations.teamsWebhookUrl': 'https://teams.webhook.example',
       };
       return values[key];
     });
 
-    expect(service.getProviderStatus()).toEqual({
+    await expect(service.getProviderStatus()).resolves.toEqual({
       smtpConfigured: true,
       smtpHost: 'smtp.example.com',
       smtpFrom: 'noreply@example.com',
+      resendConfigured: true,
+      resendFrom: 'EngOps <ops@resend.example.com>',
+      smtpEnabled: true,
+      resendEnabled: true,
+      activeEmailProvider: 'RESEND',
+      emailReady: true,
       teamsWebhookConfigured: true,
+    });
+  });
+
+  it('dispatches email through Resend REST API when RESEND is active', async () => {
+    mockPrisma.workspaceSetting.findUnique.mockResolvedValue({
+      activeEmailProvider: 'RESEND',
+      smtpEnabled: false,
+      resendEnabled: true,
+    });
+    mockConfigService.get.mockImplementation((key: string) => {
+      if (key === 'integrations.resendApiKey') return 're_live_key';
+      if (key === 'integrations.resendFrom') return 'EngOps <ops@example.com>';
+      return '';
+    });
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(JSON.stringify({ id: 'email_123' }), { status: 200 }));
+
+    const result = await (
+      service as unknown as {
+        deliverToChannel: (p: unknown) => Promise<{ ok: boolean; message?: string; error?: string }>;
+      }
+    ).deliverToChannel({
+      channelType: 'EMAIL',
+      destination: {
+        name: 'Team',
+        emailRecipients: ['dev@example.com'],
+        ccRecipients: [],
+        bccRecipients: [],
+        teamsWebhookUrl: null,
+        teamsTeamId: null,
+        teamsChannelId: null,
+      },
+      title: 'Weekly Update',
+      subject: 'Weekly Update',
+      body: 'Shipped Resend support',
+      contentType: 'WEEKLY_REPORT',
+      projectName: 'EngOps',
+    });
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://api.resend.com/emails',
+      expect.objectContaining({
+        method: 'POST',
+      }),
+    );
+    expect(result).toEqual({
+      ok: true,
+      message: 'Resend sent (email_123) to 1 recipient(s)',
     });
   });
 

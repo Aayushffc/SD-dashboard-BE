@@ -52,3 +52,7 @@ services:
         sync: false
       - key: AWS_BEDROCK_MODEL_ID
         sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_FROM
+        sync: false
