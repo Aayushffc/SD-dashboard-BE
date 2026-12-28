@@ -64,6 +64,10 @@ import {
 import { settingsSchema } from '../settings/dto/settings.dto.js';
 import { createUserSchema } from '../users/dto/create-user.dto.js';
 import { updateUserSchema } from '../users/dto/update-user.dto.js';
+import { createRoleSchema } from '../rbac/dto/create-role.dto.js';
+import { updateRoleSchema } from '../rbac/dto/update-role.dto.js';
+import { setRolePermissionsSchema } from '../rbac/dto/set-role-permissions.dto.js';
+import { setUserRolesSchema } from '../rbac/dto/set-user-roles.dto.js';
 
 function zodToOpenApiSchema(schema: z.ZodType): Record<string, unknown> {
   const json = z.toJSONSchema(schema, {
@@ -170,6 +174,10 @@ export function buildOpenApiDocument() {
     CreateReleaseTemplateDto: zodToOpenApiSchema(createReleaseTemplateSchema),
     UpdateReleaseTemplateDto: zodToOpenApiSchema(updateReleaseTemplateSchema),
     RepoAutomationDto: zodToOpenApiSchema(repoAutomationSchema),
+    CreateRoleDto: zodToOpenApiSchema(createRoleSchema),
+    UpdateRoleDto: zodToOpenApiSchema(updateRoleSchema),
+    SetRolePermissionsDto: zodToOpenApiSchema(setRolePermissionsSchema),
+    SetUserRolesDto: zodToOpenApiSchema(setUserRolesSchema),
   };
 
   return {
@@ -336,6 +344,137 @@ export function buildOpenApiDocument() {
           responses: {
             '200': jsonResponse('User updated', { id: 'cm456', role: 'PROJECT_MANAGER' }),
             '400': error400,
+          },
+        },
+      },
+      '/api/permissions': {
+        get: {
+          tags: ['RBAC'],
+          summary: 'List the permission catalogue grouped by module',
+          responses: {
+            '200': jsonResponse('Permissions by module', [
+              {
+                module: 'modules',
+                permissions: [
+                  { id: 'perm_1', key: 'module:write', description: 'Create and edit modules and submodules.', module: 'modules' },
+                ],
+              },
+            ]),
+            '401': error401,
+          },
+        },
+      },
+      '/api/roles': {
+        get: {
+          tags: ['RBAC'],
+          summary: 'List roles with permission and user counts',
+          responses: {
+            '200': jsonResponse('Array of roles', [
+              { id: 'role_1', name: 'Admin', isSystem: true, isActive: true, _count: { permissions: 10, users: 1 } },
+            ]),
+            '401': error401,
+          },
+        },
+        post: {
+          tags: ['RBAC'],
+          summary: 'Create a custom role',
+          requestBody: jsonRequestBody('CreateRoleDto', {
+            name: 'QA Lead',
+            description: 'Manages QA sign-off and test reporting.',
+            permissionKeys: ['workspace:read', 'task:write'],
+          }),
+          responses: {
+            '201': jsonResponse('Role created', { id: 'role_2', name: 'QA Lead', isSystem: false }),
+            '400': error400,
+            '409': jsonResponse('Role name already exists', { statusCode: 409, message: 'Role with name QA Lead already exists' }),
+          },
+        },
+      },
+      '/api/roles/{id}': {
+        get: {
+          tags: ['RBAC'],
+          summary: 'Get a role with its permissions',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: {
+            '200': jsonResponse('Role detail', { id: 'role_1', name: 'Admin', permissions: [] }),
+            '404': jsonResponse('Role not found', { statusCode: 404, message: 'Role missing not found' }),
+          },
+        },
+        patch: {
+          tags: ['RBAC'],
+          summary: 'Update role name, description, or status',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('UpdateRoleDto', {
+            name: 'QA Lead',
+            description: 'Updated description.',
+            isActive: false,
+          }),
+          responses: {
+            '200': jsonResponse('Role updated', { id: 'role_2', name: 'QA Lead', isActive: false }),
+            '400': error400,
+          },
+        },
+        delete: {
+          tags: ['RBAC'],
+          summary: 'Delete a custom role (blocked for system roles and roles assigned to users)',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: {
+            '200': jsonResponse('Deleted', { deleted: true }),
+            '400': jsonResponse('System role cannot be deleted', { statusCode: 400, message: 'System roles cannot be deleted' }),
+            '409': jsonResponse('Role assigned to users', { statusCode: 409, message: 'Role Admin is assigned to 1 user(s) and cannot be deleted' }),
+          },
+        },
+      },
+      '/api/roles/{id}/permissions': {
+        get: {
+          tags: ['RBAC'],
+          summary: 'List permissions assigned to a role',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: {
+            '200': jsonResponse('Array of permissions', [
+              { id: 'perm_1', key: 'workspace:read', module: 'workspace' },
+            ]),
+          },
+        },
+        put: {
+          tags: ['RBAC'],
+          summary: 'Replace the full permission set of a role',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('SetRolePermissionsDto', {
+            permissionKeys: ['workspace:read', 'module:write'],
+          }),
+          responses: {
+            '200': jsonResponse('Updated permissions', [
+              { id: 'perm_1', key: 'workspace:read', module: 'workspace' },
+            ]),
+            '400': error400,
+          },
+        },
+      },
+      '/api/users/{id}/roles': {
+        get: {
+          tags: ['RBAC'],
+          summary: 'List roles assigned to a user',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: {
+            '200': jsonResponse('Array of roles', [
+              { id: 'role_1', name: 'Admin', isSystem: true, isActive: true },
+            ]),
+          },
+        },
+        put: {
+          tags: ['RBAC'],
+          summary: 'Replace the full set of roles assigned to a user',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('SetUserRolesDto', {
+            roleIds: ['role_1', 'role_3'],
+          }),
+          responses: {
+            '200': jsonResponse('Updated roles', [
+              { id: 'role_1', name: 'Admin', isSystem: true, isActive: true },
+            ]),
+            '400': error400,
+            '404': jsonResponse('User not found', { statusCode: 404, message: 'User missing not found' }),
           },
         },
       },
