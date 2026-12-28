@@ -15,8 +15,7 @@ export const docSchema = z.object({
     'DEPLOYMENT_DOCUMENTATION',
   ]),
   content: z.string().trim().min(1),
-  projectId: z.string().optional().nullable(),
-  moduleId: z.string().optional().nullable(),
+  projectId: z.string().trim().min(1),
 });
 
 export type DocDto = z.infer<typeof docSchema>;

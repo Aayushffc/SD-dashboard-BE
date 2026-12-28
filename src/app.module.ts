@@ -16,12 +16,10 @@ import { DashboardModule } from './modules/dashboard/dashboard.module.js';
 import { DocumentationModule } from './modules/documentation/documentation.module.js';
 import { GithubModule } from './modules/github/github.module.js';
 import { HealthModule } from './modules/health/health.module.js';
-import { PlatformModulesModule } from './modules/platform-modules/platform-modules.module.js';
 import { ProjectsModule } from './modules/projects/projects.module.js';
 import { QaModule } from './modules/qa/qa.module.js';
 import { RbacModule } from './modules/rbac/rbac.module.js';
 import { ReleasesModule } from './modules/releases/releases.module.js';
-import { RoadmapModule } from './modules/roadmap/roadmap.module.js';
 import { SchedulerModule } from './modules/scheduler/scheduler.module.js';
 import { SettingsModule } from './modules/settings/settings.module.js';
 import { UsersModule } from './modules/users/users.module.js';
@@ -42,10 +40,8 @@ import { UsersModule } from './modules/users/users.module.js';
     ProjectsModule,
     GithubModule,
     AzureDevopsModule,
-    PlatformModulesModule,
     QaModule,
     RbacModule,
-    RoadmapModule,
     ReleasesModule,
     SchedulerModule,
     DocumentationModule,

@@ -20,7 +20,7 @@ describe('DashboardController', () => {
   });
 
   it('returns the dashboard overview from DashboardService', async () => {
-    const overview = { activeRelease: { id: 'r1', code: 'R1' }, roadmapProgress: 50 };
+    const overview = { projects: [], workflowRuns: [], recentProjectReleases: [] };
     mockDashboardService.getOverview.mockResolvedValue(overview);
 
     const result = await controller.getOverview();

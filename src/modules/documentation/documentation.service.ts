@@ -10,27 +10,22 @@ export class DocumentationService {
     private readonly configService: ConfigService,
   ) {}
 
-  async listWorkspace() {
-    const [documents, projects, modules] = await Promise.all([
-      this.prisma.document.findMany({
-        orderBy: [{ updatedAt: 'desc' }],
-        include: {
-          project: { select: { id: true, code: true, name: true } },
-          module: { select: { id: true, code: true, name: true } },
-          author: { select: { id: true, name: true } },
-        },
-      }),
-      this.prisma.project.findMany({
-        orderBy: { name: 'asc' },
-        select: { id: true, code: true, name: true },
-      }),
-      this.prisma.platformModule.findMany({
-        orderBy: { sortOrder: 'asc' },
-        select: { id: true, code: true, name: true },
-      }),
-    ]);
+  async listProject(projectId: string) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: { id: true },
+    });
+    if (!project) throw new NotFoundException('Project not found');
 
-    return { documents, projects, modules };
+    const documents = await this.prisma.document.findMany({
+      where: { projectId },
+      orderBy: [{ updatedAt: 'desc' }],
+      include: {
+        project: { select: { id: true, code: true, name: true } },
+        author: { select: { id: true, name: true } },
+      },
+    });
+    return { documents };
   }
 
   async getAiContext() {
@@ -77,8 +72,7 @@ export class DocumentationService {
         slug,
         category: dto.category,
         content: dto.content,
-        projectId: dto.projectId || null,
-        moduleId: dto.moduleId || null,
+        projectId: dto.projectId,
         authorId: userId,
         revisions: {
           create: {
@@ -109,8 +103,7 @@ export class DocumentationService {
         title: dto.title,
         category: dto.category,
         content: dto.content,
-        projectId: dto.projectId || null,
-        moduleId: dto.moduleId || null,
+        projectId: dto.projectId,
         version: nextVersion,
         revisions: {
           create: {
