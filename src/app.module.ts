@@ -24,6 +24,7 @@ import { ReleasesModule } from './modules/releases/releases.module.js';
 import { RoadmapModule } from './modules/roadmap/roadmap.module.js';
 import { SchedulerModule } from './modules/scheduler/scheduler.module.js';
 import { SettingsModule } from './modules/settings/settings.module.js';
+import { TicketsModule } from './modules/tickets/tickets.module.js';
 import { UsersModule } from './modules/users/users.module.js';
 
 @Module({
@@ -50,6 +51,7 @@ import { UsersModule } from './modules/users/users.module.js';
     SchedulerModule,
     DocumentationModule,
     SettingsModule,
+    TicketsModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },

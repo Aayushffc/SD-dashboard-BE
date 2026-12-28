@@ -78,7 +78,7 @@ function escapeCsvCell(value: string): string {
   return normalized;
 }
 
-function buildAzureCsv(tickets: GeneratedTicketItem[]): string {
+export function buildAzureCsv(tickets: GeneratedTicketItem[]): string {
   const headers = [
     'ID',
     'Work Item Type',
