@@ -84,10 +84,17 @@ export class RbacService {
   // ---------------------------------------------------------------- roles
 
   async findRoles() {
-    return this.prisma.role.findMany({
+    const roles = await this.prisma.role.findMany({
       orderBy: [{ isSystem: 'desc' }, { name: 'asc' }],
-      include: { _count: { select: { permissions: true, users: true } } },
+      include: {
+        _count: { select: { permissions: true, users: true } },
+        permissions: { include: { permission: { select: { key: true } } } },
+      },
     });
+    return roles.map(({ permissions, ...role }) => ({
+      ...role,
+      permissionKeys: permissions.map((link) => link.permission.key),
+    }));
   }
 
   async findRole(id: string) {
