@@ -12,11 +12,15 @@ import {
 } from '../azure-devops/dto/azure-devops.dto.js';
 import { docSchema } from '../documentation/dto/documentation.dto.js';
 import {
+  askCodebaseSchema,
   connectRepoSchema,
   dispatchWorkflowSchema,
   importDocsSchema,
+  proposeDocPrSchema,
+  registerWebhookSchema,
   savePatSchema,
   syncRepoSchema,
+  updateRepoSettingsSchema,
 } from '../github/dto/github.dto.js';
 import {
   functionalitiesListSchema,
@@ -29,6 +33,20 @@ import {
   submoduleSchema,
 } from '../platform-modules/dto/module.dto.js';
 import { projectSchema } from '../projects/dto/project.dto.js';
+import {
+  aiGenerateQaPlanSchema,
+  createManualRunSchema,
+  createQaDefectSchema,
+  createQaSuiteSchema,
+  createQaTestCaseSchema,
+  pushDefectSchema,
+  qaSignOffSchema,
+  triggerCiTestRunSchema,
+  updateQaDefectSchema,
+  updateQaSuiteSchema,
+  updateQaTestCaseSchema,
+  updateTestProfileSchema,
+} from '../qa/dto/qa.dto.js';
 import {
   addManualChangeSchema,
   approvalDecisionSchema,
@@ -133,6 +151,10 @@ export function buildOpenApiDocument() {
     SavePatDto: zodToOpenApiSchema(savePatSchema),
     ImportDocsDto: zodToOpenApiSchema(importDocsSchema),
     DispatchWorkflowDto: zodToOpenApiSchema(dispatchWorkflowSchema),
+    UpdateRepoSettingsDto: zodToOpenApiSchema(updateRepoSettingsSchema),
+    RegisterWebhookDto: zodToOpenApiSchema(registerWebhookSchema),
+    AskCodebaseDto: zodToOpenApiSchema(askCodebaseSchema),
+    ProposeDocPrDto: zodToOpenApiSchema(proposeDocPrSchema),
     AzureConnectDto: zodToOpenApiSchema(azureConnectSchema),
     AzureDiscoverDto: zodToOpenApiSchema(azureDiscoverSchema),
     LinkAiContextDto: zodToOpenApiSchema(linkAiContextSchema),
@@ -178,6 +200,18 @@ export function buildOpenApiDocument() {
     UpdateRoleDto: zodToOpenApiSchema(updateRoleSchema),
     SetRolePermissionsDto: zodToOpenApiSchema(setRolePermissionsSchema),
     SetUserRolesDto: zodToOpenApiSchema(setUserRolesSchema),
+    UpdateTestProfileDto: zodToOpenApiSchema(updateTestProfileSchema),
+    CreateQaSuiteDto: zodToOpenApiSchema(createQaSuiteSchema),
+    UpdateQaSuiteDto: zodToOpenApiSchema(updateQaSuiteSchema),
+    CreateQaTestCaseDto: zodToOpenApiSchema(createQaTestCaseSchema),
+    UpdateQaTestCaseDto: zodToOpenApiSchema(updateQaTestCaseSchema),
+    AiGenerateQaPlanDto: zodToOpenApiSchema(aiGenerateQaPlanSchema),
+    CreateManualRunDto: zodToOpenApiSchema(createManualRunSchema),
+    TriggerCiTestRunDto: zodToOpenApiSchema(triggerCiTestRunSchema),
+    CreateQaDefectDto: zodToOpenApiSchema(createQaDefectSchema),
+    UpdateQaDefectDto: zodToOpenApiSchema(updateQaDefectSchema),
+    PushDefectDto: zodToOpenApiSchema(pushDefectSchema),
+    QaSignOffDto: zodToOpenApiSchema(qaSignOffSchema),
   };
 
   return {
@@ -663,6 +697,38 @@ export function buildOpenApiDocument() {
           },
         },
       },
+      '/api/github/repos/{id}/settings': {
+        patch: {
+          tags: ['GitHub'],
+          summary: 'Update repository doc sync mode (RESTRICTED requires settings:manage permission)',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('UpdateRepoSettingsDto', { docSyncMode: 'READ_ONLY' }),
+          responses: {
+            '200': jsonResponse('Updated repository settings', {
+              id: 'repo_1',
+              fullName: 'org/app',
+              docSyncMode: 'READ_ONLY',
+            }),
+          },
+        },
+      },
+      '/api/github/repos/{id}/webhook': {
+        post: {
+          tags: ['GitHub'],
+          summary: 'Register incremental GitHub webhook on the connected repository',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('RegisterWebhookDto', {
+            webhookBaseUrl: 'https://sd-dashboard-be.onrender.com',
+          }),
+          responses: {
+            '200': jsonResponse('Webhook registered', {
+              registered: true,
+              webhookId: 123456,
+              webhookUrl: 'https://sd-dashboard-be.onrender.com/api/github/webhooks',
+            }),
+          },
+        },
+      },
       '/api/github/repos/{id}/intelligence': {
         get: {
           tags: ['GitHub'],
@@ -671,6 +737,60 @@ export function buildOpenApiDocument() {
           responses: {
             '200': jsonResponse('Repository intelligence payload', {}),
           },
+        },
+      },
+      '/api/github/repos/{id}/workspace': {
+        get: {
+          tags: ['GitHub'],
+          summary: 'Get full Repository Workspace data (overview, code tree, docs, PR analyses, commits, testing profile, dependencies)',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Full repository workspace payload', {}) },
+        },
+      },
+      '/api/github/repos/{id}/ask': {
+        post: {
+          tags: ['GitHub'],
+          summary: 'Ask a natural-language question about the repository codebase and trace module flows',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('AskCodebaseDto', {
+            question: 'How does authentication work in this project?',
+          }),
+          responses: { '200': jsonResponse('Answer with trace chain and source references', {}) },
+        },
+      },
+      '/api/github/repos/{id}/prs/{prNumber}/analyze': {
+        post: {
+          tags: ['GitHub'],
+          summary: 'Analyze a PR for affected modules, related docs, existing tests, risk level, and recommended test suites',
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+            { name: 'prNumber', in: 'path', required: true, schema: { type: 'integer' } },
+          ],
+          responses: { '200': jsonResponse('PR analysis record', {}) },
+        },
+      },
+      '/api/github/repos/{id}/docs/edit': {
+        get: {
+          tags: ['GitHub'],
+          summary: 'Fetch current GitHub Markdown file and linked Hub Document for diff/edit (Markdown docs only)',
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+            { name: 'path', in: 'query', required: true, schema: { type: 'string' } },
+          ],
+          responses: { '200': jsonResponse('Markdown file edit payload', {}) },
+        },
+      },
+      '/api/github/repos/{id}/docs/propose-pr': {
+        post: {
+          tags: ['GitHub'],
+          summary: 'Save Markdown documentation changes locally or create a docs/* branch and open a GitHub PR (no source code edits allowed)',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('ProposeDocPrDto', {
+            filePath: 'README.md',
+            content: '# Updated documentation',
+            summary: 'Update API setup docs',
+          }),
+          responses: { '200': jsonResponse('Doc PR result', { mode: 'PR_BASED', prNumber: 42 }) },
         },
       },
       '/api/github/projects/{projectId}/search': {
@@ -1610,6 +1730,102 @@ export function buildOpenApiDocument() {
           security: [],
           summary: 'Public GitHub Webhook receiver (push / pull_request) for automatic release notes & channel delivery',
           responses: { '201': jsonResponse('Processed webhook', { id: 'rel_1' }) },
+        },
+      },
+      '/api/qa': {
+        get: {
+          tags: ['Testing & QA'],
+          summary: 'Get Testing & QA workspace (profiles, suites, test cases, runs, defects, quality metrics)',
+          parameters: [{ name: 'projectId', in: 'query', required: false, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('QA workspace payload', {}) },
+        },
+      },
+      '/api/qa/profiles/{repositoryId}': {
+        patch: {
+          tags: ['Testing & QA'],
+          summary: 'Review, override, and verify a repository test profile',
+          parameters: [{ name: 'repositoryId', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('UpdateTestProfileDto', { isVerified: true }),
+          responses: { '200': jsonResponse('Updated test profile', {}) },
+        },
+      },
+      '/api/qa/suites': {
+        post: {
+          tags: ['Testing & QA'],
+          summary: 'Create a QA test suite',
+          requestBody: jsonRequestBody('CreateQaSuiteDto', { projectId: 'proj_1', name: 'Auth Regression' }),
+          responses: { '201': jsonResponse('Created suite', {}) },
+        },
+      },
+      '/api/qa/cases': {
+        post: {
+          tags: ['Testing & QA'],
+          summary: 'Create a QA test case',
+          requestBody: jsonRequestBody('CreateQaTestCaseDto', {
+            projectId: 'proj_1',
+            title: 'Verify login succeeds with valid credentials',
+            expectedResult: 'JWT returned cleanly',
+          }),
+          responses: { '201': jsonResponse('Created test case', {}) },
+        },
+      },
+      '/api/qa/ai-plan': {
+        post: {
+          tags: ['Testing & QA'],
+          summary: 'Generate AI QA test cases from module, Azure ticket, PR diff, and codebase context',
+          requestBody: jsonRequestBody('AiGenerateQaPlanDto', { projectId: 'proj_1', prompt: 'Auth login flow' }),
+          responses: { '200': jsonResponse('Generated test plan', { createdCount: 4 }) },
+        },
+      },
+      '/api/qa/runs/manual': {
+        post: {
+          tags: ['Testing & QA'],
+          summary: 'Record manual QA execution results (case, suite, module, ticket, PR, or regression)',
+          requestBody: jsonRequestBody('CreateManualRunDto', { projectId: 'proj_1', results: [] }),
+          responses: { '201': jsonResponse('Recorded QA run', {}) },
+        },
+      },
+      '/api/qa/runs/ci': {
+        post: {
+          tags: ['Testing & QA'],
+          summary: 'Trigger an automated GitHub Actions test workflow run',
+          requestBody: jsonRequestBody('TriggerCiTestRunDto', {
+            projectId: 'proj_1',
+            repositoryId: 'repo_1',
+            workflowId: '1234',
+            ref: 'main',
+          }),
+          responses: { '201': jsonResponse('Triggered CI QA run', {}) },
+        },
+      },
+      '/api/qa/defects': {
+        post: {
+          tags: ['Testing & QA'],
+          summary: 'Log a QA defect with automated failure & commit correlation',
+          requestBody: jsonRequestBody('CreateQaDefectDto', {
+            projectId: 'proj_1',
+            title: 'Login fails on invalid role',
+            description: 'Returns 500 instead of 403',
+          }),
+          responses: { '201': jsonResponse('Created defect', {}) },
+        },
+      },
+      '/api/qa/defects/{id}/push': {
+        post: {
+          tags: ['Testing & QA'],
+          summary: 'Push a QA defect to Azure DevOps (Bug) or GitHub (Issue)',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('PushDefectDto', { target: 'AZURE_DEVOPS' }),
+          responses: { '200': jsonResponse('Pushed defect', {}) },
+        },
+      },
+      '/api/qa/releases/{releaseId}/sign-off': {
+        patch: {
+          tags: ['Testing & QA'],
+          summary: 'Approve or reject QA quality gate sign-off for a release',
+          parameters: [{ name: 'releaseId', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('QaSignOffDto', { qaSignOffStatus: 'PASSED' }),
+          responses: { '200': jsonResponse('Updated release sign-off', {}) },
         },
       },
     },

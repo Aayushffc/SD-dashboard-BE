@@ -16,6 +16,7 @@ import { RoadmapService } from './roadmap.service.js';
 export class RoadmapController {
   constructor(private readonly roadmapService: RoadmapService) {}
 
+  @RequirePermission('workspace:read')
   @Get()
   listWorkspace() {
     return this.roadmapService.listWorkspace();

@@ -4,6 +4,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { GithubController } from './github.controller.js';
 import { GithubService } from './github.service.js';
 import { RepoIntelligenceService } from './repo-intelligence.service.js';
+import { RepoWorkspaceService } from './repo-workspace.service.js';
 
 @Module({
   imports: [
@@ -17,7 +18,19 @@ import { RepoIntelligenceService } from './repo-intelligence.service.js';
     }),
   ],
   controllers: [GithubController],
-  providers: [GithubService, RepoIntelligenceService],
-  exports: [GithubService, RepoIntelligenceService],
+  providers: [
+    GithubService,
+    RepoIntelligenceService,
+    RepoWorkspaceService,
+    {
+      provide: 'REPO_INTELLIGENCE_SERVICE',
+      useExisting: RepoIntelligenceService,
+    },
+    {
+      provide: 'REPO_WORKSPACE_SERVICE',
+      useExisting: RepoWorkspaceService,
+    },
+  ],
+  exports: [GithubService, RepoIntelligenceService, RepoWorkspaceService],
 })
 export class GithubModule {}

@@ -9,11 +9,13 @@ import { UsersService } from './users.service.js';
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
+  @RequirePermission('workspace:read')
   @Get()
   findAll(@Query({ schema: queryUsersSchema }) query: QueryUsersDto) {
     return this.usersService.findAll(query);
   }
 
+  @RequirePermission('workspace:read')
   @Get(':id')
   findOne(@Param('id') id: string) {
     return this.usersService.findOne(id);

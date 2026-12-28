@@ -12,6 +12,7 @@ import { SettingsService } from './settings.service.js';
 export class SettingsController {
   constructor(private readonly settingsService: SettingsService) {}
 
+  @RequirePermission('workspace:read')
   @Get()
   getSettings() {
     return this.settingsService.getSettings();

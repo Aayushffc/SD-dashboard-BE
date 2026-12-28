@@ -87,7 +87,9 @@ export class AuthService {
       },
     });
 
+    let isNewUser = false;
     if (!existing) {
+      isNewUser = true;
       existing = await this.prisma.user.create({
         data: {
           email,
@@ -107,19 +109,22 @@ export class AuthService {
       throw new UnauthorizedException('Account is inactive');
     }
 
-    // New OAuth users start on the system "Team Member" role.
-    const defaultRole = await this.prisma.role.findUnique({
-      where: { name: 'Team Member' },
-      select: { id: true },
-    });
-    if (defaultRole) {
-      await this.prisma.userRoleAssignment.upsert({
-        where: {
-          userId_roleId: { userId: existing.id, roleId: defaultRole.id },
-        },
-        update: {},
-        create: { userId: existing.id, roleId: defaultRole.id },
+    // Assign default "Team Member" role only on initial OAuth account creation
+    // so Admin-configured role changes are never overwritten on subsequent logins.
+    if (isNewUser) {
+      const defaultRole = await this.prisma.role.findUnique({
+        where: { name: 'Team Member' },
+        select: { id: true },
       });
+      if (defaultRole) {
+        await this.prisma.userRoleAssignment.upsert({
+          where: {
+            userId_roleId: { userId: existing.id, roleId: defaultRole.id },
+          },
+          update: {},
+          create: { userId: existing.id, roleId: defaultRole.id },
+        });
+      }
     }
 
     await this.prisma.account.upsert({

@@ -38,12 +38,14 @@ import { SchedulerService } from './scheduler.service.js';
 export class SchedulerController {
   constructor(private readonly scheduler: SchedulerService) {}
 
+  @RequirePermission('workspace:read')
   @Get()
   getWorkspace() {
     return this.scheduler.getWorkspaceOverview();
   }
 
   // Templates
+  @RequirePermission('workspace:read')
   @Get('templates')
   listTemplates() {
     return this.scheduler.listTemplates();
@@ -74,6 +76,7 @@ export class SchedulerController {
   }
 
   // Destinations
+  @RequirePermission('workspace:read')
   @Get('destinations')
   listDestinations() {
     return this.scheduler.listDestinations();

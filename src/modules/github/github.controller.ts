@@ -6,6 +6,7 @@ import {
   Headers,
   HttpCode,
   Param,
+  Patch,
   Post,
   Query,
   Res,
@@ -16,6 +17,8 @@ import { Public } from '../../common/decorators/public.decorator.js';
 import { RequirePermission } from '../../common/decorators/permissions.decorator.js';
 import type { RequestUser } from '../../common/interfaces/request-user.interface.js';
 import {
+  type AskCodebaseDto,
+  askCodebaseSchema,
   type ConnectRepoDto,
   connectRepoSchema,
   type DispatchWorkflowDto,
@@ -24,26 +27,36 @@ import {
   importDocsSchema,
   type IndexRepoDto,
   indexRepoSchema,
+  type ProposeDocPrDto,
+  proposeDocPrSchema,
+  type RegisterWebhookDto,
+  registerWebhookSchema,
   type SavePatDto,
   savePatSchema,
   type SyncRepoDto,
   syncRepoSchema,
+  type UpdateRepoSettingsDto,
+  updateRepoSettingsSchema,
 } from './dto/github.dto.js';
 import { GithubService } from './github.service.js';
 import { RepoIntelligenceService } from './repo-intelligence.service.js';
+import { RepoWorkspaceService } from './repo-workspace.service.js';
 
 @Controller('github')
 export class GithubController {
   constructor(
     private readonly githubService: GithubService,
     private readonly repoIntelligence: RepoIntelligenceService,
+    private readonly repoWorkspace: RepoWorkspaceService,
   ) {}
 
+  @RequirePermission('workspace:read')
   @Get()
   listWorkspace(@CurrentUser() user: RequestUser) {
     return this.githubService.listWorkspace(user.id);
   }
 
+  @RequirePermission('workspace:read')
   @Get('oauth/url')
   getOAuthUrl(
     @CurrentUser() user: RequestUser,
@@ -99,6 +112,7 @@ export class GithubController {
     return this.githubService.clearPatToken(user.id);
   }
 
+  @RequirePermission('workspace:read')
   @Get('available-repos')
   listAvailableRepos(@CurrentUser() user: RequestUser) {
     return this.githubService.listAccessibleRepos(user.id);
@@ -125,11 +139,13 @@ export class GithubController {
     return this.githubService.resync(user.id, id, body.token);
   }
 
+  @RequirePermission('workspace:read')
   @Get('repos/:id/details')
   getRepoDetails(@CurrentUser() user: RequestUser, @Param('id') id: string) {
     return this.githubService.getRepoDetails(user.id, id);
   }
 
+  @RequirePermission('workspace:read')
   @Get('repos/:id/file')
   getRepoFile(
     @CurrentUser() user: RequestUser,
@@ -198,6 +214,13 @@ export class GithubController {
     @Param('id') id: string,
     @Body({ schema: indexRepoSchema }) body: IndexRepoDto,
   ) {
+    if (body.background) {
+      return this.repoIntelligence.queueIndexRepository({
+        repositoryId: id,
+        userId: user.id,
+        mode: body.mode,
+      });
+    }
     return this.repoIntelligence.indexRepository({
       repositoryId: id,
       userId: user.id,
@@ -205,6 +228,28 @@ export class GithubController {
     });
   }
 
+  @RequirePermission('integration:write')
+  @Patch('repos/:id/settings')
+  updateRepoSettings(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body({ schema: updateRepoSettingsSchema }) body: UpdateRepoSettingsDto,
+  ) {
+    return this.githubService.updateRepoSettings(id, user, body.docSyncMode);
+  }
+
+  @RequirePermission('integration:write')
+  @Post('repos/:id/webhook')
+  @HttpCode(200)
+  registerRepoWebhook(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body({ schema: registerWebhookSchema }) body: RegisterWebhookDto,
+  ) {
+    return this.githubService.registerRepoWebhook(user.id, id, body.webhookBaseUrl);
+  }
+
+  @RequirePermission('workspace:read')
   @Get('repos/:id/intelligence')
   getRepositoryIntelligence(
     @CurrentUser() user: RequestUser,
@@ -213,6 +258,58 @@ export class GithubController {
     return this.repoIntelligence.getRepositoryIntelligence(user.id, id);
   }
 
+  @RequirePermission('workspace:read')
+  @Get('repos/:id/workspace')
+  getRepositoryWorkspace(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+  ) {
+    return this.repoWorkspace.getFullWorkspace(user.id, id);
+  }
+
+  @RequirePermission('workspace:read')
+  @Post('repos/:id/ask')
+  @HttpCode(200)
+  askCodebase(
+    @Param('id') id: string,
+    @Body({ schema: askCodebaseSchema }) body: AskCodebaseDto,
+  ) {
+    return this.repoWorkspace.askCodebase(id, body.question);
+  }
+
+  @RequirePermission('integration:write')
+  @Post('repos/:id/prs/:prNumber/analyze')
+  @HttpCode(200)
+  analyzePullRequest(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Param('prNumber') prNumber: string,
+  ) {
+    return this.repoWorkspace.analyzePullRequest(user.id, id, Number(prNumber));
+  }
+
+  @RequirePermission('workspace:read')
+  @Get('repos/:id/docs/edit')
+  getDocFileForEditing(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Query('path') filePath: string,
+  ) {
+    return this.repoWorkspace.getDocFileForEditing(user.id, id, filePath ?? '');
+  }
+
+  @RequirePermission('documentation:write')
+  @Post('repos/:id/docs/propose-pr')
+  @HttpCode(200)
+  proposeDocPr(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body({ schema: proposeDocPrSchema }) body: ProposeDocPrDto,
+  ) {
+    return this.repoWorkspace.proposeDocPr(user.id, user, id, body);
+  }
+
+  @RequirePermission('workspace:read')
   @Get('projects/:projectId/search')
   searchProjectContext(
     @Param('projectId') projectId: string,

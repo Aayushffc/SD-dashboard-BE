@@ -26,11 +26,13 @@ import { PlatformModulesService } from './platform-modules.service.js';
 export class PlatformModulesController {
   constructor(private readonly modulesService: PlatformModulesService) {}
 
+  @RequirePermission('workspace:read')
   @Get()
   listWorkspace() {
     return this.modulesService.listWorkspace();
   }
 
+  @RequirePermission('workspace:read')
   @Get(':id')
   getDetail(@Param('id') id: string) {
     return this.modulesService.getDetail(id);

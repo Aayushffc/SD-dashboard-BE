@@ -66,6 +66,28 @@ export class SettingsService {
           ? 'SMTP'
           : 'NONE';
 
+    const mappedUsers = users.map((u) => {
+      const activeRoleNames = new Set(
+        (u.roleAssignments ?? [])
+          .filter((a) => a.role.isActive)
+          .map((a) => a.role.name.toLowerCase()),
+      );
+      const derivedRole = activeRoleNames.has('admin')
+        ? 'ADMIN'
+        : activeRoleNames.has('project manager')
+          ? 'PROJECT_MANAGER'
+          : activeRoleNames.has('team member')
+            ? 'TEAM_MEMBER'
+            : activeRoleNames.has('viewer')
+              ? 'VIEWER'
+              : 'TEAM_MEMBER';
+      return {
+        ...u,
+        role: derivedRole,
+        roles: (u.roleAssignments ?? []).map((a) => a.role),
+      };
+    });
+
     return {
       workspace: {
         ...baseWorkspace,
@@ -73,7 +95,7 @@ export class SettingsService {
         smtpEnabled,
         resendEnabled,
       },
-      users,
+      users: mappedUsers,
       envStatus: {
         githubOAuth: Boolean(
           this.configService.get<string>('integrations.githubClientId') &&

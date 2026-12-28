@@ -9,11 +9,13 @@ import { type DocDto, docSchema } from './dto/documentation.dto.js';
 export class DocumentationController {
   constructor(private readonly docsService: DocumentationService) {}
 
+  @RequirePermission('workspace:read')
   @Get()
   listWorkspace() {
     return this.docsService.listWorkspace();
   }
 
+  @RequirePermission('workspace:read')
   @Get('ai-context')
   getAiContext() {
     return this.docsService.getAiContext();

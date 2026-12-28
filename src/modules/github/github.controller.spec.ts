@@ -3,6 +3,7 @@ import type { Response } from 'express';
 import { GithubController } from './github.controller.js';
 import { GithubService } from './github.service.js';
 import { RepoIntelligenceService } from './repo-intelligence.service.js';
+import { RepoWorkspaceService } from './repo-workspace.service.js';
 
 describe('GithubController', () => {
   let controller: GithubController;
@@ -25,12 +26,22 @@ describe('GithubController', () => {
     rerunWorkflowRun: vi.fn(),
     remove: vi.fn(),
     handleGitHubIntelligenceWebhook: vi.fn(),
+    updateRepoSettings: vi.fn(),
+    registerRepoWebhook: vi.fn(),
   };
 
   const mockRepoIntelligence = {
     indexRepository: vi.fn(),
     getRepositoryIntelligence: vi.fn(),
     searchProjectContext: vi.fn(),
+  };
+
+  const mockRepoWorkspace = {
+    getFullWorkspace: vi.fn(),
+    askCodebase: vi.fn(),
+    analyzePullRequest: vi.fn(),
+    getDocFileForEditing: vi.fn(),
+    proposeDocPr: vi.fn(),
   };
 
   const user = { id: 'u1' } as never;
@@ -42,6 +53,7 @@ describe('GithubController', () => {
       providers: [
         { provide: GithubService, useValue: mockGithubService },
         { provide: RepoIntelligenceService, useValue: mockRepoIntelligence },
+        { provide: RepoWorkspaceService, useValue: mockRepoWorkspace },
       ],
     }).compile();
 
@@ -132,6 +144,73 @@ describe('GithubController', () => {
       event: 'push',
       signatureHeader: 'sha256=sig',
       payload: { ref: 'refs/heads/main' },
+    });
+  });
+
+  it('delegates updateRepoSettings and registerRepoWebhook', async () => {
+    mockGithubService.updateRepoSettings.mockResolvedValue({
+      id: 'repo1',
+      fullName: 'org/app',
+      docSyncMode: 'RESTRICTED',
+    });
+    mockGithubService.registerRepoWebhook.mockResolvedValue({
+      registered: true,
+      webhookId: 42,
+      webhookUrl: 'https://api.example.com/api/github/webhooks',
+    });
+
+    await expect(
+      controller.updateRepoSettings(user, 'repo1', { docSyncMode: 'RESTRICTED' }),
+    ).resolves.toEqual({
+      id: 'repo1',
+      fullName: 'org/app',
+      docSyncMode: 'RESTRICTED',
+    });
+    await expect(
+      controller.registerRepoWebhook(user, 'repo1', {
+        webhookBaseUrl: 'https://api.example.com',
+      }),
+    ).resolves.toEqual({
+      registered: true,
+      webhookId: 42,
+      webhookUrl: 'https://api.example.com/api/github/webhooks',
+    });
+
+    expect(mockGithubService.updateRepoSettings).toHaveBeenCalledWith(
+      'repo1',
+      user,
+      'RESTRICTED',
+    );
+    expect(mockGithubService.registerRepoWebhook).toHaveBeenCalledWith(
+      'u1',
+      'repo1',
+      'https://api.example.com',
+    );
+  });
+
+  it('delegates dedicated repository workspace, codebase Q&A, PR analysis, and doc PR endpoints', async () => {
+    mockRepoWorkspace.getFullWorkspace.mockResolvedValue({ repository: { id: 'repo1' } });
+    mockRepoWorkspace.askCodebase.mockResolvedValue({ answer: 'Traces auth flow' });
+    mockRepoWorkspace.analyzePullRequest.mockResolvedValue({ prNumber: 12, riskLevel: 'MEDIUM' });
+    mockRepoWorkspace.getDocFileForEditing.mockResolvedValue({ filePath: 'README.md' });
+    mockRepoWorkspace.proposeDocPr.mockResolvedValue({ mode: 'PR_BASED', prNumber: 99 });
+
+    await controller.getRepositoryWorkspace(user, 'repo1');
+    await controller.askCodebase('repo1', { question: 'How does auth work?' });
+    await controller.analyzePullRequest(user, 'repo1', '12');
+    await controller.getDocFileForEditing(user, 'repo1', 'README.md');
+    await controller.proposeDocPr(user, 'repo1', {
+      filePath: 'README.md',
+      content: '# Updated',
+    });
+
+    expect(mockRepoWorkspace.getFullWorkspace).toHaveBeenCalledWith('u1', 'repo1');
+    expect(mockRepoWorkspace.askCodebase).toHaveBeenCalledWith('repo1', 'How does auth work?');
+    expect(mockRepoWorkspace.analyzePullRequest).toHaveBeenCalledWith('u1', 'repo1', 12);
+    expect(mockRepoWorkspace.getDocFileForEditing).toHaveBeenCalledWith('u1', 'repo1', 'README.md');
+    expect(mockRepoWorkspace.proposeDocPr).toHaveBeenCalledWith('u1', user, 'repo1', {
+      filePath: 'README.md',
+      content: '# Updated',
     });
   });
 });

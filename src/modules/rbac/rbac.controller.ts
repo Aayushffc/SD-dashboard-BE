@@ -25,6 +25,7 @@ import { RbacService } from './rbac.service.js';
 export class RbacController {
   constructor(private readonly rbacService: RbacService) {}
 
+  @RequirePermission('workspace:read')
   @Get('permissions')
   findPermissions() {
     return this.rbacService.findPermissions();

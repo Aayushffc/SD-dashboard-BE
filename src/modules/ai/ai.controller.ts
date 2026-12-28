@@ -32,6 +32,7 @@ export class AiController {
     private readonly azureDevopsService: AzureDevopsService,
   ) {}
 
+  @RequirePermission('workspace:read')
   @Get('workspace')
   getWorkspace() {
     return this.aiService.getWorkspace();

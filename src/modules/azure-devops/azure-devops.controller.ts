@@ -26,11 +26,13 @@ import { AzureDevopsService } from './azure-devops.service.js';
 export class AzureDevopsController {
   constructor(private readonly azureService: AzureDevopsService) {}
 
+  @RequirePermission('workspace:read')
   @Get()
   listWorkspace(@CurrentUser() user: RequestUser) {
     return this.azureService.listWorkspace(user.id);
   }
 
+  @RequirePermission('workspace:read')
   @Get('oauth/url')
   getOAuthUrl(
     @CurrentUser() user: RequestUser,

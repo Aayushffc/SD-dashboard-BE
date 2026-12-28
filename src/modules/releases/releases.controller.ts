@@ -47,6 +47,7 @@ import { ReleasesService } from './releases.service.js';
 export class ReleasesController {
   constructor(private readonly releasesService: ReleasesService) {}
 
+  @RequirePermission('workspace:read')
   @Get()
   getWorkspace(
     @Query('projectId') projectId?: string,
@@ -56,6 +57,7 @@ export class ReleasesController {
     return this.releasesService.getWorkspace({ projectId, status, search });
   }
 
+  @RequirePermission('workspace:read')
   @Get('changelog')
   searchChangelog(
     @Query('q') query?: string,
@@ -89,6 +91,7 @@ export class ReleasesController {
     return this.releasesService.deleteTemplate(templateId);
   }
 
+  @RequirePermission('workspace:read')
   @Get('repositories/:repoId/refs')
   getRepositoryRefs(
     @Param('repoId') repoId: string,
@@ -97,6 +100,7 @@ export class ReleasesController {
     return this.releasesService.getRepositoryRefs(user.id, repoId);
   }
 
+  @RequirePermission('workspace:read')
   @Get('repositories/:repoId/latest-pr')
   getLatestMergedPr(
     @Param('repoId') repoId: string,
@@ -146,6 +150,7 @@ export class ReleasesController {
     });
   }
 
+  @RequirePermission('workspace:read')
   @Get(':id')
   getRelease(@Param('id') id: string) {
     return this.releasesService.getReleaseById(id);

@@ -1,6 +1,4 @@
 import {
-  forwardRef,
-  Inject,
   Injectable,
   Logger,
   NotFoundException,
@@ -61,7 +59,6 @@ export class RepoIntelligenceService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
-    @Inject(forwardRef(() => GithubService))
     private readonly githubService: GithubService,
   ) {}
 
@@ -130,6 +127,48 @@ export class RepoIntelligenceService {
     }
 
     return results;
+  }
+
+  async queueIndexRepository(params: {
+    repositoryId: string;
+    userId?: string | null;
+    mode?: 'full' | 'incremental';
+  }) {
+    const repo = await this.prisma.repositoryConnection.findUnique({
+      where: { id: params.repositoryId },
+      select: { id: true, fullName: true, indexedCommitSha: true },
+    });
+    if (!repo) {
+      throw new NotFoundException('Connected repository not found.');
+    }
+
+    const mode = params.mode ?? (repo.indexedCommitSha ? 'incremental' : 'full');
+    await this.prisma.repositoryConnection.update({
+      where: { id: repo.id },
+      data: { indexingStatus: 'INDEXING', indexingError: null },
+    });
+
+    void this.indexRepository({
+      repositoryId: repo.id,
+      userId: params.userId,
+      mode,
+    }).catch((err) => {
+      this.logger.warn(
+        `Background index failed for ${repo.fullName}: ${err instanceof Error ? err.message : 'unknown'}`,
+      );
+    });
+
+    return {
+      repositoryId: repo.id,
+      fullName: repo.fullName,
+      mode,
+      indexingStatus: 'INDEXING' as const,
+      queued: true,
+      indexedCommitSha: repo.indexedCommitSha,
+      filesProcessed: 0,
+      removedFiles: 0,
+      embeddedChunks: 0,
+    };
   }
 
   async indexRepository(params: {
@@ -201,7 +240,7 @@ export class RepoIntelligenceService {
         headSha = brJson.commit?.sha ?? '';
       }
 
-      // Sync branches, tags, issues in parallel (best-effort)
+      // Sync branches, tags, issues, commits, and PR details in parallel (best-effort)
       await Promise.all([
         this.syncBranchesAndTags(
           repo.id,
@@ -216,6 +255,14 @@ export class RepoIntelligenceService {
           repo.projectId,
           effectiveUserId,
           base,
+          params.explicitToken,
+        ),
+        this.syncCommits(
+          repo.id,
+          repo.projectId,
+          effectiveUserId,
+          base,
+          defaultBranch,
           params.explicitToken,
         ),
         this.syncPullRequestDetails(
@@ -340,32 +387,38 @@ export class RepoIntelligenceService {
         .filter((b) => b.fileType !== 'OTHER')
         .slice(0, 120);
 
-      // Upsert Layer 1 metadata for all changed blobs
-      for (const blob of changedBlobs.slice(0, 500)) {
-        await this.prisma.repoIndexedFile.upsert({
-          where: {
-            repositoryId_path: { repositoryId: repo.id, path: blob.path },
-          },
-          update: {
-            extension: blob.extension,
-            fileType: blob.fileType,
-            sha: blob.sha,
-            sizeBytes: blob.size,
-            lastCommitSha: headSha || null,
-            isDeleted: false,
-          },
-          create: {
-            repositoryId: repo.id,
-            projectId: repo.projectId,
-            path: blob.path,
-            extension: blob.extension,
-            fileType: blob.fileType,
-            sha: blob.sha,
-            sizeBytes: blob.size,
-            lastCommitSha: headSha || null,
-            isDeleted: false,
-          },
-        });
+      // Upsert Layer 1 metadata for all changed blobs in batches
+      const blobsToUpsert = changedBlobs.slice(0, 500);
+      for (let i = 0; i < blobsToUpsert.length; i += 15) {
+        const batch = blobsToUpsert.slice(i, i + 15);
+        await Promise.all(
+          batch.map((blob) =>
+            this.prisma.repoIndexedFile.upsert({
+              where: {
+                repositoryId_path: { repositoryId: repo.id, path: blob.path },
+              },
+              update: {
+                extension: blob.extension,
+                fileType: blob.fileType,
+                sha: blob.sha,
+                sizeBytes: blob.size,
+                lastCommitSha: headSha || null,
+                isDeleted: false,
+              },
+              create: {
+                repositoryId: repo.id,
+                projectId: repo.projectId,
+                path: blob.path,
+                extension: blob.extension,
+                fileType: blob.fileType,
+                sha: blob.sha,
+                sizeBytes: blob.size,
+                lastCommitSha: headSha || null,
+                isDeleted: false,
+              },
+            }),
+          ),
+        );
       }
 
       const activeFiles = await this.prisma.repoIndexedFile.findMany({
@@ -567,35 +620,47 @@ export class RepoIntelligenceService {
             'RETRIEVAL_DOCUMENT',
           );
 
-          for (let idx = 0; idx < newChunks.length; idx += 1) {
-            const chunk = newChunks[idx];
-            const vec = vectors[idx];
-            const created = await this.prisma.repoEmbeddingChunk.create({
-              data: {
-                repositoryId: repo.id,
-                projectId: repo.projectId,
-                chunkType: chunk.chunkType,
-                filePath: chunk.filePath,
-                symbolName: chunk.symbolName,
-                startLine: chunk.startLine,
-                endLine: chunk.endLine,
-                commitSha: headSha || null,
-                content: chunk.content,
-                contentHash: chunk.contentHash,
-              },
-            });
-            if (vec) {
-              const vecLiteral = `[${vec.join(',')}]`;
-              await this.prisma.$executeRaw`
-                UPDATE "RepoEmbeddingChunk"
-                SET "embedding" = ${vecLiteral}::vector
-                WHERE "id" = ${created.id}
-              `;
-              embeddedCount += 1;
-            }
+          for (let idx = 0; idx < newChunks.length; idx += 12) {
+            const chunkBatch = newChunks.slice(idx, idx + 12);
+            const results = await Promise.all(
+              chunkBatch.map(async (chunk, offset) => {
+                const vec = vectors[idx + offset];
+                const created = await this.prisma.repoEmbeddingChunk.create({
+                  data: {
+                    repositoryId: repo.id,
+                    projectId: repo.projectId,
+                    chunkType: chunk.chunkType,
+                    filePath: chunk.filePath,
+                    symbolName: chunk.symbolName,
+                    startLine: chunk.startLine,
+                    endLine: chunk.endLine,
+                    commitSha: headSha || null,
+                    content: chunk.content,
+                    contentHash: chunk.contentHash,
+                  },
+                });
+                if (!vec) return 0;
+                const vecLiteral = `[${vec.join(',')}]`;
+                await this.prisma.$executeRaw`
+                  UPDATE "RepoEmbeddingChunk"
+                  SET "embedding" = ${vecLiteral}::vector
+                  WHERE "id" = ${created.id}
+                `;
+                return 1;
+              }),
+            );
+            for (const count of results) embeddedCount += count;
           }
         }
       }
+
+      await this.syncTestProfile(
+        repo.id,
+        repo.projectId,
+        effectiveUserId,
+        activeFiles,
+        params.explicitToken,
+      );
 
       const now = new Date();
       await this.prisma.repositoryConnection.update({
@@ -651,23 +716,28 @@ export class RepoIntelligenceService {
         protected?: boolean;
         commit?: { sha?: string };
       }[];
-      for (const b of branches) {
-        await this.prisma.repoBranch.upsert({
-          where: { repositoryId_name: { repositoryId, name: b.name } },
-          update: {
-            commitSha: b.commit?.sha ?? '',
-            isProtected: Boolean(b.protected),
-            isDefault: b.name === defaultBranch,
-          },
-          create: {
-            repositoryId,
-            projectId,
-            name: b.name,
-            commitSha: b.commit?.sha ?? '',
-            isProtected: Boolean(b.protected),
-            isDefault: b.name === defaultBranch,
-          },
-        });
+      for (let i = 0; i < branches.length; i += 15) {
+        const batch = branches.slice(i, i + 15);
+        await Promise.all(
+          batch.map((b) =>
+            this.prisma.repoBranch.upsert({
+              where: { repositoryId_name: { repositoryId, name: b.name } },
+              update: {
+                commitSha: b.commit?.sha ?? '',
+                isProtected: Boolean(b.protected),
+                isDefault: b.name === defaultBranch,
+              },
+              create: {
+                repositoryId,
+                projectId,
+                name: b.name,
+                commitSha: b.commit?.sha ?? '',
+                isProtected: Boolean(b.protected),
+                isDefault: b.name === defaultBranch,
+              },
+            }),
+          ),
+        );
       }
     }
 
@@ -676,17 +746,22 @@ export class RepoIntelligenceService {
         name: string;
         commit?: { sha?: string };
       }[];
-      for (const t of tags) {
-        await this.prisma.repoTag.upsert({
-          where: { repositoryId_name: { repositoryId, name: t.name } },
-          update: { commitSha: t.commit?.sha ?? '' },
-          create: {
-            repositoryId,
-            projectId,
-            name: t.name,
-            commitSha: t.commit?.sha ?? '',
-          },
-        });
+      for (let i = 0; i < tags.length; i += 15) {
+        const batch = tags.slice(i, i + 15);
+        await Promise.all(
+          batch.map((t) =>
+            this.prisma.repoTag.upsert({
+              where: { repositoryId_name: { repositoryId, name: t.name } },
+              update: { commitSha: t.commit?.sha ?? '' },
+              create: {
+                repositoryId,
+                projectId,
+                name: t.name,
+                commitSha: t.commit?.sha ?? '',
+              },
+            }),
+          ),
+        );
       }
     }
   }
@@ -717,36 +792,323 @@ export class RepoIntelligenceService {
       pull_request?: unknown;
     }[];
 
-    for (const iss of rawIssues) {
-      if (iss.pull_request) continue;
-      const labels = (iss.labels ?? [])
-        .map((l) => l.name)
-        .filter((n): n is string => Boolean(n));
-      await this.prisma.repoIssue.upsert({
-        where: { repositoryId_issueNumber: { repositoryId, issueNumber: iss.number } },
-        update: {
-          title: iss.title,
-          state: iss.state,
-          author: iss.user?.login ?? null,
-          labels,
-          commentsCount: iss.comments ?? 0,
-          htmlUrl: iss.html_url,
-          body: iss.body?.slice(0, 4000) ?? null,
-        },
-        create: {
-          repositoryId,
-          projectId,
-          issueNumber: iss.number,
-          title: iss.title,
-          state: iss.state,
-          author: iss.user?.login ?? null,
-          labels,
-          commentsCount: iss.comments ?? 0,
-          htmlUrl: iss.html_url,
-          body: iss.body?.slice(0, 4000) ?? null,
-        },
-      });
+    const issuesOnly = rawIssues.filter((iss) => !iss.pull_request);
+    for (let i = 0; i < issuesOnly.length; i += 15) {
+      const batch = issuesOnly.slice(i, i + 15);
+      await Promise.all(
+        batch.map((iss) => {
+          const labels = (iss.labels ?? [])
+            .map((l) => l.name)
+            .filter((n): n is string => Boolean(n));
+          return this.prisma.repoIssue.upsert({
+            where: { repositoryId_issueNumber: { repositoryId, issueNumber: iss.number } },
+            update: {
+              title: iss.title,
+              state: iss.state,
+              author: iss.user?.login ?? null,
+              labels,
+              commentsCount: iss.comments ?? 0,
+              htmlUrl: iss.html_url,
+              body: iss.body?.slice(0, 4000) ?? null,
+            },
+            create: {
+              repositoryId,
+              projectId,
+              issueNumber: iss.number,
+              title: iss.title,
+              state: iss.state,
+              author: iss.user?.login ?? null,
+              labels,
+              commentsCount: iss.comments ?? 0,
+              htmlUrl: iss.html_url,
+              body: iss.body?.slice(0, 4000) ?? null,
+            },
+          });
+        }),
+      );
     }
+  }
+
+  private async syncCommits(
+    repositoryId: string,
+    projectId: string,
+    userId: string,
+    baseUrl: string,
+    defaultBranch: string,
+    explicitToken?: string | null,
+  ) {
+    const res = await this.githubService.fetchGitHubApi(
+      userId,
+      `${baseUrl}/commits?sha=${encodeURIComponent(defaultBranch)}&per_page=25`,
+      { explicitToken },
+    );
+    if (!res.response.ok) return;
+
+    const rawCommits = (await res.response.json()) as Array<{
+      sha: string;
+      html_url: string;
+      commit?: {
+        message?: string;
+        author?: { name?: string; email?: string; date?: string };
+      };
+      author?: { login?: string };
+    }>;
+
+    for (let i = 0; i < rawCommits.length; i += 15) {
+      const batch = rawCommits.slice(i, i + 15);
+      await Promise.all(
+        batch.map((c) =>
+          this.prisma.repoCommit.upsert({
+            where: { repositoryId_sha: { repositoryId, sha: c.sha } },
+            update: {
+              message: (c.commit?.message ?? '').slice(0, 1000),
+              author: c.author?.login ?? c.commit?.author?.name ?? null,
+              authorEmail: c.commit?.author?.email ?? null,
+              branch: defaultBranch,
+              htmlUrl: c.html_url,
+              committedAt: c.commit?.author?.date
+                ? new Date(c.commit.author.date)
+                : null,
+            },
+            create: {
+              repositoryId,
+              projectId,
+              sha: c.sha,
+              message: (c.commit?.message ?? '').slice(0, 1000),
+              author: c.author?.login ?? c.commit?.author?.name ?? null,
+              authorEmail: c.commit?.author?.email ?? null,
+              branch: defaultBranch,
+              htmlUrl: c.html_url,
+              committedAt: c.commit?.author?.date
+                ? new Date(c.commit.author.date)
+                : null,
+            },
+          }),
+        ),
+      );
+    }
+  }
+
+  private async syncTestProfile(
+    repositoryId: string,
+    projectId: string,
+    userId: string,
+    activeFiles: Array<{ id: string; path: string; fileType: RepoFileType }>,
+    explicitToken?: string | null,
+  ) {
+    const repo = await this.prisma.repositoryConnection.findUnique({
+      where: { id: repositoryId },
+      select: { owner: true, repo: true },
+    });
+    if (!repo) return;
+
+    const paths = activeFiles.map((f) => f.path);
+    const lowerSet = new Set(paths.map((p) => p.toLowerCase()));
+    const testFiles = activeFiles.filter((f) => f.fileType === 'TEST');
+    const ciWorkflows = paths.filter((p) =>
+      /^\.github\/workflows\/.+\.(ya?ml)$/i.test(p),
+    );
+    const configFiles = paths.filter((p) =>
+      /(package\.json|jest\.config\.|vitest\.config\.|playwright\.config\.|cypress\.config\.|pytest\.ini|pyproject\.toml|docker-compose)/i.test(
+        p,
+      ),
+    );
+    const testDirectories = Array.from(
+      new Set(
+        testFiles
+          .map((f) => f.path.split('/').slice(0, -1).join('/') || '.')
+          .filter(Boolean),
+      ),
+    ).slice(0, 25);
+
+    const languages = new Set<string>();
+    const frameworks = new Set<string>();
+    const requiredServices = new Set<string>();
+    const reportFormats = new Set<string>();
+    const testEnvironments = new Set<string>(['Local']);
+    if (ciWorkflows.length > 0) testEnvironments.add('GitHub Actions CI');
+
+    let packageManager: string | null = null;
+    if (lowerSet.has('pnpm-lock.yaml')) packageManager = 'pnpm';
+    else if (lowerSet.has('yarn.lock')) packageManager = 'yarn';
+    else if (lowerSet.has('package-lock.json')) packageManager = 'npm';
+    else if (lowerSet.has('bun.lockb') || lowerSet.has('bun.lock')) {
+      packageManager = 'bun';
+    }
+
+    let runtimeVersions: string | null = null;
+    let scriptsJson: Record<string, string> = {};
+    const testCommands: Record<string, string> = {};
+    let dependenciesJson: {
+      dependencies: Record<string, string>;
+      devDependencies: Record<string, string>;
+    } = { dependencies: {}, devDependencies: {} };
+
+    const rootPkg = paths.find((p) => p === 'package.json') ??
+      paths.find((p) => p.endsWith('/package.json'));
+    if (rootPkg) {
+      const pkgText = await this.githubService.fetchRawRepoFile(
+        userId,
+        repo.owner,
+        repo.repo,
+        rootPkg,
+        explicitToken,
+      );
+      if (pkgText) {
+        try {
+          const parsed = JSON.parse(pkgText) as {
+            engines?: { node?: string; npm?: string; pnpm?: string };
+            scripts?: Record<string, string>;
+            dependencies?: Record<string, string>;
+            devDependencies?: Record<string, string>;
+          };
+          if (parsed.engines?.node) {
+            runtimeVersions = `Node.js ${parsed.engines.node}`;
+          }
+          scriptsJson = parsed.scripts ?? {};
+          const pmRun = packageManager && packageManager !== 'npm' ? packageManager : 'npm run';
+          for (const [k, v] of Object.entries(scriptsJson)) {
+            if (/test|spec|e2e|playwright|cypress|vitest|jest|lint|check/i.test(k) || /vitest|jest|playwright|cypress/i.test(v)) {
+              testCommands[k] = k === 'test' ? `${packageManager ?? 'npm'} test` : `${pmRun} ${k}`;
+            }
+          }
+          dependenciesJson = {
+            dependencies: parsed.dependencies ?? {},
+            devDependencies: parsed.devDependencies ?? {},
+          };
+          const allDeps = {
+            ...dependenciesJson.dependencies,
+            ...dependenciesJson.devDependencies,
+          };
+          if (allDeps.typescript) languages.add('TypeScript');
+          if (allDeps.vitest) frameworks.add('Vitest');
+          if (allDeps.jest || allDeps['@nestjs/testing']) frameworks.add('Jest');
+          if (allDeps.mocha) frameworks.add('Mocha');
+          if (allDeps['@playwright/test'] || allDeps.playwright) {
+            frameworks.add('Playwright');
+          }
+          if (allDeps.cypress) frameworks.add('Cypress');
+          if (allDeps.supertest) frameworks.add('Supertest');
+          if (allDeps.newman) frameworks.add('Newman / Postman');
+          if (allDeps.appium) frameworks.add('Appium');
+          if (allDeps['@testing-library/react']) {
+            frameworks.add('React Testing Library');
+          }
+          if (allDeps.eslint || allDeps.oxlint) frameworks.add('Linter');
+          if (allDeps.prisma || allDeps['@prisma/client']) {
+            requiredServices.add('PostgreSQL / Prisma');
+          }
+          if (allDeps.ioredis || allDeps.redis || allDeps.bullmq) {
+            requiredServices.add('Redis');
+          }
+          if (allDeps['jest-junit'] || JSON.stringify(scriptsJson).includes('junit')) {
+            reportFormats.add('JUnit XML');
+          }
+        } catch {
+          // ignore malformed package.json
+        }
+      }
+    }
+
+    const envExamplePath = paths.find((p) => /(^|\/)\.env\.(example|sample|test)$/i.test(p));
+    const envExampleVars: string[] = [];
+    if (envExamplePath) {
+      const envText = await this.githubService.fetchRawRepoFile(
+        userId,
+        repo.owner,
+        repo.repo,
+        envExamplePath,
+        explicitToken,
+      );
+      if (envText) {
+        for (const line of envText.split('\n')) {
+          const m = line.trim().match(/^([A-Z][A-Z0-9_]{1,60})=/);
+          if (m && !envExampleVars.includes(m[1])) {
+            envExampleVars.push(m[1]);
+          }
+        }
+      }
+    }
+
+    for (const p of paths) {
+      const lp = p.toLowerCase();
+      if (lp.endsWith('.ts') || lp.endsWith('.tsx')) languages.add('TypeScript');
+      else if (lp.endsWith('.js') || lp.endsWith('.jsx')) languages.add('JavaScript');
+      else if (lp.endsWith('.py')) languages.add('Python');
+      else if (lp.endsWith('.go')) languages.add('Go');
+      if (lp.includes('vitest.config')) frameworks.add('Vitest');
+      if (lp.includes('jest.config')) frameworks.add('Jest');
+      if (lp.includes('playwright.config')) frameworks.add('Playwright');
+      if (lp.includes('cypress.config')) frameworks.add('Cypress');
+      if (lp.includes('k6') || lp.includes('loadtest')) frameworks.add('k6');
+      if (lp.includes('semgrep')) frameworks.add('Semgrep');
+      if (lp.includes('maestro')) frameworks.add('Maestro');
+      if (lp.includes('pytest') || lp.endsWith('pyproject.toml')) {
+        frameworks.add('pytest');
+      }
+      if (lp.includes('docker-compose')) requiredServices.add('Docker Compose');
+    }
+    if (frameworks.has('Vitest') || frameworks.has('Jest')) reportFormats.add('JSON');
+    if (frameworks.has('Playwright')) reportFormats.add('HTML Report');
+
+    const existingProfile = await this.prisma.repoTestProfile.findUnique({
+      where: { repositoryId },
+      select: { isVerified: true, setupInstructions: true, cleanupInstructions: true },
+    });
+
+    const defaultSetup = [
+      packageManager ? `Install dependencies: ${packageManager} install` : 'Install dependencies',
+      requiredServices.size > 0
+        ? `Start required services: ${Array.from(requiredServices).join(', ')}`
+        : null,
+      envExampleVars.length > 0
+        ? `Configure test env vars from ${envExamplePath}`
+        : null,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    await this.prisma.repoTestProfile.upsert({
+      where: { repositoryId },
+      update: {
+        languages: Array.from(languages),
+        frameworks: Array.from(frameworks),
+        packageManager,
+        runtimeVersions,
+        scriptsJson,
+        ...(existingProfile?.isVerified ? {} : { testCommands }),
+        dependenciesJson,
+        testFilesCount: testFiles.length,
+        testDirectories,
+        configFiles: configFiles.slice(0, 30),
+        ciWorkflows: ciWorkflows.slice(0, 20),
+        envExampleVars: envExampleVars.slice(0, 40),
+        requiredServices: Array.from(requiredServices),
+        testEnvironments: Array.from(testEnvironments),
+        reportFormats: Array.from(reportFormats),
+        ...(existingProfile?.setupInstructions ? {} : { setupInstructions: defaultSetup || null }),
+      },
+      create: {
+        repositoryId,
+        projectId,
+        languages: Array.from(languages),
+        frameworks: Array.from(frameworks),
+        packageManager,
+        runtimeVersions,
+        scriptsJson,
+        testCommands,
+        dependenciesJson,
+        testFilesCount: testFiles.length,
+        testDirectories,
+        configFiles: configFiles.slice(0, 30),
+        ciWorkflows: ciWorkflows.slice(0, 20),
+        envExampleVars: envExampleVars.slice(0, 40),
+        requiredServices: Array.from(requiredServices),
+        testEnvironments: Array.from(testEnvironments),
+        reportFormats: Array.from(reportFormats),
+        setupInstructions: defaultSetup || null,
+      },
+    });
   }
 
   private async syncPullRequestDetails(
@@ -758,45 +1120,77 @@ export class RepoIntelligenceService {
     const recentPrs = await this.prisma.gitHubPullRequest.findMany({
       where: { repositoryId },
       orderBy: { updatedAt: 'desc' },
-      take: 8,
+      take: 10,
       select: { id: true, prNumber: true },
     });
 
-    for (const pr of recentPrs) {
-      const [filesRes, commentsRes] = await Promise.all([
-        this.githubService.fetchGitHubApi(
-          userId,
-          `${baseUrl}/pulls/${pr.prNumber}/files?per_page=50`,
-          { explicitToken },
-        ),
-        this.githubService.fetchGitHubApi(
-          userId,
-          `${baseUrl}/pulls/${pr.prNumber}/comments?per_page=50`,
-          { explicitToken },
-        ),
-      ]);
+    await Promise.all(
+      recentPrs.map(async (pr) => {
+        const [prRes, filesRes, commentsRes, commitsRes] = await Promise.all([
+          this.githubService.fetchGitHubApi(
+            userId,
+            `${baseUrl}/pulls/${pr.prNumber}`,
+            { explicitToken },
+          ),
+          this.githubService.fetchGitHubApi(
+            userId,
+            `${baseUrl}/pulls/${pr.prNumber}/files?per_page=60`,
+            { explicitToken },
+          ),
+          this.githubService.fetchGitHubApi(
+            userId,
+            `${baseUrl}/pulls/${pr.prNumber}/comments?per_page=50`,
+            { explicitToken },
+          ),
+          this.githubService.fetchGitHubApi(
+            userId,
+            `${baseUrl}/pulls/${pr.prNumber}/commits?per_page=20`,
+            { explicitToken },
+          ),
+        ]);
 
-      const changedFiles = filesRes.response.ok
-        ? ((await filesRes.response.json()) as { filename: string }[]).map(
-            (f) => f.filename,
-          )
-        : undefined;
-      const reviewCommentsCount = commentsRes.response.ok
-        ? ((await commentsRes.response.json()) as unknown[]).length
-        : undefined;
+        const prJson = prRes.response.ok
+          ? ((await prRes.response.json()) as {
+              body?: string | null;
+              merged_at?: string | null;
+              state?: string;
+            })
+          : null;
+        const changedFiles = filesRes.response.ok
+          ? ((await filesRes.response.json()) as { filename: string }[]).map(
+              (f) => f.filename,
+            )
+          : undefined;
+        const reviewCommentsCount = commentsRes.response.ok
+          ? ((await commentsRes.response.json()) as unknown[]).length
+          : undefined;
+        const prCommits = commitsRes.response.ok
+          ? ((await commitsRes.response.json()) as Array<{
+              sha: string;
+              commit?: { message?: string; author?: { name?: string } };
+            }>).map((c) => ({
+              sha: c.sha.slice(0, 7),
+              message: (c.commit?.message ?? '').split('\n')[0].slice(0, 140),
+              author: c.commit?.author?.name ?? null,
+            }))
+          : undefined;
 
-      if (changedFiles !== undefined || reviewCommentsCount !== undefined) {
         await this.prisma.gitHubPullRequest.update({
           where: { id: pr.id },
           data: {
+            ...(prJson?.body !== undefined
+              ? { description: prJson.body?.slice(0, 4000) ?? null }
+              : {}),
+            ...(prJson?.merged_at ? { state: 'merged' } : {}),
             ...(changedFiles
               ? { changedFiles, changedFilesCount: changedFiles.length }
               : {}),
             ...(reviewCommentsCount !== undefined ? { reviewCommentsCount } : {}),
+            ...(prCommits ? { commitsJson: prCommits } : {}),
           },
         });
-      }
-    }
+      }),
+    );
   }
 
   async searchProjectContext(params: {

@@ -1,5 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { GithubService } from './github.service.js';
@@ -17,6 +21,7 @@ describe('GithubService', () => {
     repositoryConnection: {
       findMany: vi.fn(),
       findUnique: vi.fn(),
+      update: vi.fn(),
       delete: vi.fn(),
     },
     gitHubWorkflowRun: {
@@ -116,5 +121,51 @@ describe('GithubService', () => {
     mockPrisma.repositoryConnection.findUnique.mockResolvedValue(null);
 
     await expect(service.remove('missing-repo')).rejects.toThrow(NotFoundException);
+  });
+
+  it('enforces settings:manage permission when enabling or modifying RESTRICTED docSyncMode', async () => {
+    mockPrisma.repositoryConnection.findUnique.mockResolvedValue({
+      id: 'repo1',
+      fullName: 'org/app',
+      docSyncMode: 'READ_ONLY',
+    });
+
+    await expect(
+      service.updateRepoSettings(
+        'repo1',
+        { id: 'u1', permissions: ['integration:write'] } as never,
+        'RESTRICTED',
+      ),
+    ).rejects.toThrow(ForbiddenException);
+
+    mockPrisma.repositoryConnection.update.mockResolvedValue({
+      id: 'repo1',
+      fullName: 'org/app',
+      docSyncMode: 'RESTRICTED',
+    });
+
+    await expect(
+      service.updateRepoSettings(
+        'repo1',
+        { id: 'u1', permissions: ['integration:write', 'settings:manage'] } as never,
+        'RESTRICTED',
+      ),
+    ).resolves.toEqual({
+      id: 'repo1',
+      fullName: 'org/app',
+      docSyncMode: 'RESTRICTED',
+    });
+  });
+
+  it('rejects localhost webhookBaseUrl in registerRepoWebhook', async () => {
+    mockPrisma.repositoryConnection.findUnique.mockResolvedValue({
+      id: 'repo1',
+      fullName: 'org/app',
+      docSyncMode: 'READ_ONLY',
+    });
+
+    await expect(
+      service.registerRepoWebhook('u1', 'repo1', 'http://localhost:4000'),
+    ).rejects.toThrow(BadRequestException);
   });
 });

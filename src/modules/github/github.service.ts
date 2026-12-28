@@ -1,23 +1,25 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
   BadRequestException,
-  forwardRef,
-  Inject,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { ModuleRef } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
-import type { DocumentCategory } from '@prisma/client';
+import type { DocumentCategory, RepoDocSyncMode } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service.js';
+import type { RequestUser } from '../../common/interfaces/request-user.interface.js';
 import type {
   ConnectRepoDto,
   DispatchWorkflowDto,
   ImportDocsDto,
 } from './dto/github.dto.js';
-import { RepoIntelligenceService } from './repo-intelligence.service.js';
+import type { RepoIntelligenceService } from './repo-intelligence.service.js';
+import type { RepoWorkspaceService } from './repo-workspace.service.js';
 
 const GITHUB_OAUTH_PROVIDER = 'github-oauth';
 const GITHUB_PAT_PROVIDER = 'github-pat';
@@ -231,9 +233,30 @@ export class GithubService {
     private readonly configService: ConfigService,
     private readonly jwtService: JwtService,
     @Optional()
-    @Inject(forwardRef(() => RepoIntelligenceService))
-    private readonly repoIntelligence?: RepoIntelligenceService,
+    private readonly moduleRef?: ModuleRef,
   ) {}
+
+  private getRepoIntelligence(): RepoIntelligenceService | undefined {
+    try {
+      return this.moduleRef?.get<RepoIntelligenceService>(
+        'REPO_INTELLIGENCE_SERVICE',
+        { strict: false },
+      );
+    } catch {
+      return undefined;
+    }
+  }
+
+  private getRepoWorkspace(): RepoWorkspaceService | undefined {
+    try {
+      return this.moduleRef?.get<RepoWorkspaceService>(
+        'REPO_WORKSPACE_SERVICE',
+        { strict: false },
+      );
+    } catch {
+      return undefined;
+    }
+  }
 
   private getOAuthConfig() {
     const clientId =
@@ -841,6 +864,75 @@ export class GithubService {
     return { deleted: true };
   }
 
+  async updateRepoSettings(
+    repositoryId: string,
+    user: RequestUser,
+    docSyncMode: RepoDocSyncMode,
+  ) {
+    const repo = await this.getRepositoryOrThrow(repositoryId);
+    const canManageRestricted = (user.permissions ?? []).includes('settings:manage');
+    if (
+      (docSyncMode === 'RESTRICTED' || repo.docSyncMode === 'RESTRICTED') &&
+      !canManageRestricted
+    ) {
+      throw new ForbiddenException(
+        'Only Admins (settings:manage) can enable or modify Restricted documentation sync mode.',
+      );
+    }
+
+    const updated = await this.prisma.repositoryConnection.update({
+      where: { id: repositoryId },
+      data: { docSyncMode },
+      select: { id: true, fullName: true, docSyncMode: true },
+    });
+    return updated;
+  }
+
+  async registerRepoWebhook(
+    userId: string,
+    repositoryId: string,
+    webhookBaseUrl?: string | null,
+  ) {
+    const repo = await this.getRepositoryOrThrow(repositoryId);
+    const baseUrl = (
+      webhookBaseUrl?.trim() ||
+      process.env.RENDER_EXTERNAL_URL ||
+      process.env.BACKEND_URL ||
+      ''
+    ).replace(/\/+$/, '');
+
+    if (!baseUrl || baseUrl.includes('localhost') || baseUrl.includes('127.0.0.1')) {
+      throw new BadRequestException(
+        'Auto-sync webhooks cannot be set up on localhost. Please register the webhook from your deployed environment.',
+      );
+    }
+
+    const webhookUrl = `${baseUrl}/api/github/webhooks`;
+    const secret = this.configService.get<string>('integrations.githubWebhookSecret')?.trim();
+
+    const result = await this.ensureGitHubWebhook({
+      userId,
+      fullName: repo.fullName,
+      webhookUrl,
+      secret: secret || undefined,
+    });
+
+    if (!result.ok) {
+      throw new BadRequestException(result.error);
+    }
+
+    await this.prisma.repositoryConnection.update({
+      where: { id: repositoryId },
+      data: { githubWebhookId: result.webhookId },
+    });
+
+    return {
+      registered: true,
+      webhookId: result.webhookId,
+      webhookUrl,
+    };
+  }
+
   async getRepoDetails(userId: string, repositoryId: string) {
     const repo = await this.getRepositoryOrThrow(repositoryId);
     const base = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
@@ -1226,7 +1318,7 @@ export class GithubService {
       ),
       this.fetchWithTokenFallback(
         userId,
-        `https://api.github.com/repos/${owner}/${repo}/pulls?state=all&per_page=15`,
+        `https://api.github.com/repos/${owner}/${repo}/pulls?state=all&per_page=30`,
         { explicitToken: effectiveToken },
       ),
       this.fetchRepoTreeSummary(
@@ -1264,6 +1356,7 @@ export class GithubService {
           number: number;
           title: string;
           state: string;
+          merged_at?: string | null;
           html_url: string;
           user?: { login?: string };
           head?: { ref?: string };
@@ -1420,7 +1513,7 @@ export class GithubService {
         },
         update: {
           title: pr.title,
-          state: pr.state,
+          state: pr.merged_at ? 'merged' : pr.state,
           author: pr.user?.login ?? null,
           sourceBranch: pr.head?.ref ?? null,
           targetBranch: pr.base?.ref ?? null,
@@ -1430,7 +1523,7 @@ export class GithubService {
           repositoryId: savedRepo.id,
           prNumber: pr.number,
           title: pr.title,
-          state: pr.state,
+          state: pr.merged_at ? 'merged' : pr.state,
           author: pr.user?.login ?? null,
           sourceBranch: pr.head?.ref ?? null,
           targetBranch: pr.base?.ref ?? null,
@@ -1464,27 +1557,22 @@ export class GithubService {
       }
     }
 
-    let intelligenceResult: {
-      indexedCommitSha: string | null;
-      filesProcessed: number;
-      embeddedChunks: number;
-    } | null = null;
-    if (this.repoIntelligence) {
-      try {
-        const indexed = await this.repoIntelligence.indexRepository({
+    const repoIntelligence = this.getRepoIntelligence();
+    let indexingQueued = false;
+    if (repoIntelligence) {
+      indexingQueued = true;
+      await this.prisma.repositoryConnection.update({
+        where: { id: savedRepo.id },
+        data: { indexingStatus: 'INDEXING', indexingError: null },
+      });
+      void repoIntelligence
+        .indexRepository({
           repositoryId: savedRepo.id,
           userId,
           mode: savedRepo.indexedCommitSha ? 'incremental' : 'full',
           explicitToken,
-        });
-        intelligenceResult = {
-          indexedCommitSha: indexed.indexedCommitSha,
-          filesProcessed: indexed.filesProcessed,
-          embeddedChunks: indexed.embeddedChunks,
-        };
-      } catch {
-        // Non-fatal: basic sync still succeeds even if deep indexing fails
-      }
+        })
+        .catch(() => undefined);
     }
 
     return {
@@ -1494,7 +1582,8 @@ export class GithubService {
       docsImportedCount,
       projectCode: hubProject?.code ?? null,
       projectName: hubProject?.name ?? null,
-      intelligence: intelligenceResult,
+      indexingQueued,
+      intelligence: null,
     };
   }
 
@@ -2145,7 +2234,8 @@ export class GithubService {
       return { ignored: true, reason: `Repository ${fullName} not connected` };
     }
 
-    if (params.event === 'push' && this.repoIntelligence) {
+    const repoIntelligence = this.getRepoIntelligence();
+    if (params.event === 'push' && repoIntelligence) {
       if (params.payload.deleted === true) {
         return { ignored: true, reason: 'Branch deletion ignored' };
       }
@@ -2156,7 +2246,7 @@ export class GithubService {
       }
       const beforeSha = typeof params.payload.before === 'string' ? params.payload.before : null;
       const afterSha = typeof params.payload.after === 'string' ? params.payload.after : null;
-      const result = await this.repoIntelligence.indexRepository({
+      const result = await repoIntelligence.indexRepository({
         repositoryId: repo.id,
         userId: repo.project.ownerId,
         mode: 'incremental',
@@ -2173,13 +2263,38 @@ export class GithubService {
         params.event === 'create' ||
         params.event === 'delete' ||
         params.event === 'release') &&
-      this.repoIntelligence
+      repoIntelligence
     ) {
-      const result = await this.repoIntelligence.indexRepository({
+      const result = await repoIntelligence.indexRepository({
         repositoryId: repo.id,
         userId: repo.project.ownerId,
         mode: 'incremental',
       });
+
+      if (params.event === 'pull_request') {
+        const prObj = params.payload.pull_request as
+          | { number?: number; merged?: boolean }
+          | undefined;
+        if (typeof prObj?.number === 'number') {
+          const repoWorkspace = this.getRepoWorkspace();
+          if (repoWorkspace && repo.project.ownerId) {
+            await repoWorkspace
+              .analyzePullRequest(repo.project.ownerId, repo.id, prObj.number)
+              .catch(() => undefined);
+          }
+          if (prObj.merged) {
+            await this.prisma.document.updateMany({
+              where: {
+                repositoryId: repo.id,
+                prNumber: prObj.number,
+                syncStatus: 'PR_OPEN',
+              },
+              data: { syncStatus: 'SYNCED', prUpdatedAt: new Date() },
+            });
+          }
+        }
+      }
+
       return { processed: true, event: params.event, ...result };
     }
 

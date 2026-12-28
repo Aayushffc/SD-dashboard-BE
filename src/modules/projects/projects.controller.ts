@@ -9,11 +9,13 @@ import { ProjectsService } from './projects.service.js';
 export class ProjectsController {
   constructor(private readonly projectsService: ProjectsService) {}
 
+  @RequirePermission('workspace:read')
   @Get()
   listWorkspace() {
     return this.projectsService.listWorkspace();
   }
 
+  @RequirePermission('workspace:read')
   @Get(':id')
   getProject(@Param('id') id: string) {
     return this.projectsService.getProjectById(id);
