@@ -1244,7 +1244,7 @@ export class GithubService {
     fullName: string;
     filePath: string;
     content: string;
-    projectId: string | null;
+    projectId: string;
     authorId: string;
   }): Promise<string> {
     const cleanPath = params.filePath.replace(/^\/+/, '');

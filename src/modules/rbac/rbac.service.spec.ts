@@ -61,8 +61,8 @@ describe('RbacService', () => {
     it('should group permissions by module', async () => {
       mockPrisma.permission.findMany.mockResolvedValue([
         { id: 'p1', key: 'workspace:read', module: 'workspace' },
-        { id: 'p2', key: 'module:write', module: 'modules' },
-        { id: 'p3', key: 'module:delete', module: 'modules' },
+        { id: 'p2', key: 'module:write', module: 'projects' },
+        { id: 'p3', key: 'task:write', module: 'tasks' },
       ]);
 
       const result = await service.findPermissions();

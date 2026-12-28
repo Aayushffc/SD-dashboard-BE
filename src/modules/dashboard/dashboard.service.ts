@@ -11,7 +11,6 @@ export class DashboardService {
       repoCount,
       workflowRuns,
       workItemCount,
-      releases,
       docCount,
       recentProjectReleases,
     ] = await Promise.all([
@@ -36,12 +35,6 @@ export class DashboardService {
         },
       }),
       this.prisma.azureWorkItem.count(),
-      this.prisma.release.findMany({
-        orderBy: { sortOrder: 'asc' },
-        include: {
-          milestones: { select: { id: true, status: true } },
-        },
-      }),
       this.prisma.document.count(),
       this.prisma.projectRelease.findMany({
         take: 5,
@@ -61,17 +54,6 @@ export class DashboardService {
       }),
     ]);
 
-    const activeRelease =
-      releases.find((r) => r.status === 'IN_PROGRESS') ?? releases[0] ?? null;
-    const allMilestones = releases.flatMap((r) => r.milestones);
-    const completedMilestones = allMilestones.filter(
-      (m) => m.status === 'COMPLETED',
-    ).length;
-    const roadmapProgress =
-      allMilestones.length > 0
-        ? Math.round((completedMilestones / allMilestones.length) * 100)
-        : 0;
-
     return {
       stats: {
         projectsCount: projects.length,
@@ -84,10 +66,6 @@ export class DashboardService {
       projects,
       workflowRuns,
       recentProjectReleases,
-      activeRelease,
-      roadmapProgress,
-      completedMilestones,
-      totalMilestones: allMilestones.length,
     };
   }
 }

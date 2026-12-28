@@ -56,7 +56,6 @@ export const createQaSuiteSchema = z.object({
   name: z.string().trim().min(2).max(160),
   description: z.string().trim().max(1500).optional().nullable(),
   suiteType: z.enum(qaTestTypeValues).optional().default('INTEGRATION'),
-  moduleId: z.string().trim().optional().nullable(),
   repositoryId: z.string().trim().optional().nullable(),
   testCaseIds: z.array(z.string().trim().min(1)).optional(),
 });
@@ -86,7 +85,6 @@ export const createQaTestCaseSchema = z.object({
   versionTag: z.string().trim().max(80).optional().nullable(),
   branchName: z.string().trim().max(120).optional().nullable(),
   pullRequestNumber: z.number().int().positive().optional().nullable(),
-  moduleId: z.string().trim().optional().nullable(),
   repositoryId: z.string().trim().optional().nullable(),
   azureWorkItemId: z.string().trim().optional().nullable(),
   suiteIds: z.array(z.string().trim().min(1)).optional(),
@@ -96,7 +94,6 @@ export const updateQaTestCaseSchema = createQaTestCaseSchema.partial().omit({ pr
 
 export const aiGenerateQaPlanSchema = z.object({
   projectId: z.string().trim().min(1),
-  moduleId: z.string().trim().optional().nullable(),
   repositoryId: z.string().trim().optional().nullable(),
   azureWorkItemId: z.string().trim().optional().nullable(),
   pullRequestNumber: z.number().int().positive().optional().nullable(),
@@ -120,7 +117,7 @@ export const createManualRunSchema = z.object({
   projectId: z.string().trim().min(1),
   name: z.string().trim().min(2).max(200).optional(),
   scopeType: z
-    .enum(['CASE', 'SUITE', 'MODULE', 'TICKET', 'PR', 'REGRESSION'])
+    .enum(['CASE', 'SUITE', 'TICKET', 'PR', 'REGRESSION'])
     .optional()
     .default('SUITE'),
   scopeRef: z.string().trim().optional().nullable(),
@@ -141,7 +138,7 @@ export const triggerCiTestRunSchema = z.object({
   suiteId: z.string().trim().optional().nullable(),
   releaseId: z.string().trim().optional().nullable(),
   scopeType: z
-    .enum(['CASE', 'SUITE', 'MODULE', 'TICKET', 'PR', 'REGRESSION'])
+    .enum(['CASE', 'SUITE', 'TICKET', 'PR', 'REGRESSION'])
     .optional()
     .default('REGRESSION'),
   scopeRef: z.string().trim().optional().nullable(),
@@ -157,7 +154,6 @@ export const createQaDefectSchema = z.object({
   status: z.enum(qaDefectStatusValues).optional().default('OPEN'),
   reproductionSteps: z.string().trim().max(4000).optional().nullable(),
   stackTrace: z.string().trim().max(8000).optional().nullable(),
-  moduleId: z.string().trim().optional().nullable(),
   testCaseId: z.string().trim().optional().nullable(),
   runId: z.string().trim().optional().nullable(),
   resultId: z.string().trim().optional().nullable(),

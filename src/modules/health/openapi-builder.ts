@@ -22,16 +22,6 @@ import {
   syncRepoSchema,
   updateRepoSettingsSchema,
 } from '../github/dto/github.dto.js';
-import {
-  functionalitiesListSchema,
-  moduleDecisionSchema,
-  moduleQuickFieldsSchema,
-  moduleRequirementSchema,
-  moduleSchema,
-  moduleTaskSchema,
-  moduleTechnicalSchema,
-  submoduleSchema,
-} from '../platform-modules/dto/module.dto.js';
 import { projectSchema } from '../projects/dto/project.dto.js';
 import {
   aiGenerateQaPlanSchema,
@@ -62,11 +52,6 @@ import {
   updateReleaseSchema,
   updateReleaseTemplateSchema,
 } from '../releases/dto/releases.dto.js';
-import {
-  milestoneSchema,
-  milestoneStatusPatchSchema,
-  releaseSchema,
-} from '../roadmap/dto/roadmap.dto.js';
 import {
   createAutomationRuleSchema,
   createDestinationSchema,
@@ -160,17 +145,6 @@ export function buildOpenApiDocument() {
     LinkAiContextDto: zodToOpenApiSchema(linkAiContextSchema),
     GenerateTicketsDto: zodToOpenApiSchema(generateTicketsSchema),
     GenerateMomDto: zodToOpenApiSchema(generateMomSchema),
-    ModuleDto: zodToOpenApiSchema(moduleSchema),
-    ModuleQuickFieldsDto: zodToOpenApiSchema(moduleQuickFieldsSchema),
-    ModuleTechnicalDto: zodToOpenApiSchema(moduleTechnicalSchema),
-    FunctionalitiesListDto: zodToOpenApiSchema(functionalitiesListSchema),
-    SubmoduleDto: zodToOpenApiSchema(submoduleSchema),
-    ModuleRequirementDto: zodToOpenApiSchema(moduleRequirementSchema),
-    ModuleTaskDto: zodToOpenApiSchema(moduleTaskSchema),
-    ModuleDecisionDto: zodToOpenApiSchema(moduleDecisionSchema),
-    ReleaseDto: zodToOpenApiSchema(releaseSchema),
-    MilestoneDto: zodToOpenApiSchema(milestoneSchema),
-    MilestoneStatusPatchDto: zodToOpenApiSchema(milestoneStatusPatchSchema),
     DocDto: zodToOpenApiSchema(docSchema),
     SettingsDto: zodToOpenApiSchema(settingsSchema),
     CreateTemplateDto: zodToOpenApiSchema(createTemplateSchema),
@@ -388,9 +362,9 @@ export function buildOpenApiDocument() {
           responses: {
             '200': jsonResponse('Permissions by module', [
               {
-                module: 'modules',
+                module: 'projects',
                 permissions: [
-                  { id: 'perm_1', key: 'module:write', description: 'Create and edit modules and submodules.', module: 'modules' },
+                  { id: 'perm_1', key: 'module:write', description: 'Create, update, and delete projects and project integrations.', module: 'projects' },
                 ],
               },
             ]),
@@ -515,12 +489,20 @@ export function buildOpenApiDocument() {
       '/api/dashboard': {
         get: {
           tags: ['Dashboard'],
-          summary: 'Get overview statistics, modules, and upcoming milestones',
+          summary: 'Get project activity, delivery statistics, and recent project releases',
           responses: {
             '200': jsonResponse('Dashboard overview', {
-              stats: { totalModules: 6, activeModules: 3, totalProjects: 4 },
-              modules: [],
-              upcomingMilestones: [],
+              stats: {
+                projectsCount: 4,
+                repoCount: 6,
+                runsCount: 6,
+                workItemCount: 30,
+                docCount: 8,
+                projectReleasesCount: 5,
+              },
+              projects: [],
+              workflowRuns: [],
+              recentProjectReleases: [],
             }),
             '401': error401,
           },
@@ -1000,190 +982,7 @@ export function buildOpenApiDocument() {
           },
         },
       },
-      '/api/modules': {
-        get: {
-          tags: ['Modules'],
-          summary: 'List all platform modules with submodules and counts',
-          responses: { '200': jsonResponse('Modules list', { modules: [], users: [], releases: [] }) },
-        },
-        post: {
-          tags: ['Modules'],
-          summary: 'Create a platform module',
-          requestBody: jsonRequestBody('ModuleDto', {
-            code: 'MOD-G',
-            name: 'Incident Response',
-            shortDescription: 'Centralized incident triage and alerts',
-            description: 'Detailed module specification...',
-            purpose: 'Reduce MTTR across services',
-            status: 'PLANNED',
-            priority: 'HIGH',
-            progress: 0,
-          }),
-          responses: { '201': jsonResponse('Module created', { id: 'mod_1', code: 'MOD-G' }) },
-        },
-      },
-      '/api/modules/{id}': {
-        get: {
-          tags: ['Modules'],
-          summary: 'Get full module details',
-          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
-          responses: { '200': jsonResponse('Module detail', { module: {}, users: [], releases: [] }) },
-        },
-        patch: {
-          tags: ['Modules'],
-          summary: 'Update a platform module',
-          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
-          requestBody: jsonRequestBody('ModuleDto', {
-            code: 'MOD-A',
-            name: 'Workflow Automation Engine',
-            shortDescription: 'Automate engineering workflows',
-            description: '...',
-            purpose: '...',
-            status: 'IN_PROGRESS',
-            priority: 'HIGH',
-            progress: 45,
-          }),
-          responses: { '200': jsonResponse('Updated', { id: 'mod_1' }) },
-        },
-        delete: {
-          tags: ['Modules'],
-          summary: 'Delete a platform module',
-          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
-          responses: { '200': jsonResponse('Deleted', { deleted: true }) },
-        },
-      },
-      '/api/modules/{id}/quick-fields': {
-        patch: {
-          tags: ['Modules'],
-          summary: 'Quickly update module status, priority, or progress',
-          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
-          requestBody: jsonRequestBody('ModuleQuickFieldsDto', { status: 'IN_PROGRESS', progress: 50 }),
-          responses: { '200': jsonResponse('Updated', { id: 'mod_1', progress: 50 }) },
-        },
-      },
-      '/api/modules/{id}/technical': {
-        patch: {
-          tags: ['Modules'],
-          summary: 'Update module architecture & technical notes',
-          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
-          requestBody: jsonRequestBody('ModuleTechnicalDto', { architectureNotes: 'Event-driven NestJS workers' }),
-          responses: { '200': jsonResponse('Updated', { id: 'mod_1' }) },
-        },
-      },
-      '/api/modules/{id}/functionalities': {
-        patch: {
-          tags: ['Modules'],
-          summary: 'Update module planned functionalities list',
-          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
-          requestBody: jsonRequestBody('FunctionalitiesListDto', {
-            items: [{ name: 'MOM Sync', description: 'Distribute MOMs', status: 'PLANNED' }],
-          }),
-          responses: { '200': jsonResponse('Updated', { id: 'mod_1' }) },
-        },
-      },
-      '/api/modules/{id}/submodules': {
-        post: {
-          tags: ['Modules'],
-          summary: 'Add a submodule',
-          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
-          requestBody: jsonRequestBody('SubmoduleDto', {
-            name: 'Teams Notifications',
-            description: 'Post release alerts to Teams',
-            status: 'PLANNED',
-            priority: 'HIGH',
-            progress: 10,
-          }),
-          responses: { '201': jsonResponse('Submodule created', { id: 'sub_1' }) },
-        },
-      },
-      '/api/modules/{id}/requirements': {
-        post: {
-          tags: ['Modules'],
-          summary: 'Add a requirement to a module',
-          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
-          requestBody: jsonRequestBody('ModuleRequirementDto', {
-            title: 'Webhook signature check',
-            description: 'Verify HMAC SHA-256 signatures',
-            type: 'SECURITY',
-            priority: 'CRITICAL',
-          }),
-          responses: { '201': jsonResponse('Requirement created', { id: 'req_1' }) },
-        },
-      },
-      '/api/modules/{id}/tasks': {
-        post: {
-          tags: ['Modules'],
-          summary: 'Add a task to a module',
-          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
-          requestBody: jsonRequestBody('ModuleTaskDto', {
-            title: 'Implement OAuth state JWT',
-            priority: 'HIGH',
-            status: 'IN_PROGRESS',
-          }),
-          responses: { '201': jsonResponse('Task created', { id: 'tsk_1' }) },
-        },
-      },
-      '/api/modules/{id}/decisions': {
-        post: {
-          tags: ['Modules'],
-          summary: 'Record an architectural decision for a module',
-          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
-          requestBody: jsonRequestBody('ModuleDecisionDto', {
-            title: 'Use Groq for AI Ticket Drafting',
-            topic: 'AI Provider',
-            description: 'Low-latency inference for codebase context.',
-            status: 'APPROVED',
-          }),
-          responses: { '201': jsonResponse('Decision created', { id: 'dec_1' }) },
-        },
-      },
-      '/api/roadmap': {
-        get: {
-          tags: ['Roadmap'],
-          summary: 'List roadmap releases, milestones, and linked modules',
-          responses: { '200': jsonResponse('Roadmap workspace', { releases: [], allModules: [] }) },
-        },
-      },
-      '/api/roadmap/releases': {
-        post: {
-          tags: ['Roadmap'],
-          summary: 'Create a roadmap release',
-          requestBody: jsonRequestBody('ReleaseDto', {
-            code: 'R6',
-            name: 'R6 – Governance',
-            description: 'Audit trails and compliance reporting',
-            status: 'PLANNED',
-          }),
-          responses: { '201': jsonResponse('Release created', { id: 'rel_1', code: 'R6' }) },
-        },
-      },
-      '/api/roadmap/milestones': {
-        post: {
-          tags: ['Roadmap'],
-          summary: 'Create a milestone under a release',
-          requestBody: jsonRequestBody('MilestoneDto', {
-            releaseId: 'rel_1',
-            title: 'Audit log export',
-            status: 'NOT_STARTED',
-          }),
-          responses: { '201': jsonResponse('Milestone created', { id: 'ms_1' }) },
-        },
-      },
-      '/api/roadmap/milestones/{id}/status': {
-        patch: {
-          tags: ['Roadmap'],
-          summary: 'Update milestone status',
-          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
-          requestBody: jsonRequestBody('MilestoneStatusPatchDto', { status: 'COMPLETED' }),
-          responses: { '200': jsonResponse('Status updated', { id: 'ms_1', status: 'COMPLETED' }) },
-        },
-      },
       '/api/documentation': {
-        get: {
-          tags: ['Documentation'],
-          summary: 'List platform and imported repository documents',
-          responses: { '200': jsonResponse('Documents list', { documents: [], projects: [], modules: [] }) },
-        },
         post: {
           tags: ['Documentation'],
           summary: 'Create a documentation record',
@@ -1191,8 +990,17 @@ export function buildOpenApiDocument() {
             title: 'Architecture Overview',
             category: 'PLATFORM_ARCHITECTURE',
             content: '# Architecture\n...',
+            projectId: 'project_1',
           }),
           responses: { '201': jsonResponse('Document created', { id: 'doc_1' }) },
+        },
+      },
+      '/api/documentation/projects/{projectId}': {
+        get: {
+          tags: ['Documentation'],
+          summary: 'List documents belonging to a project',
+          parameters: [{ name: 'projectId', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Project documents', { documents: [] }) },
         },
       },
       '/api/documentation/{id}': {
@@ -1204,6 +1012,7 @@ export function buildOpenApiDocument() {
             title: 'Architecture Overview',
             category: 'PLATFORM_ARCHITECTURE',
             content: '# Updated Architecture\n...',
+            projectId: 'project_1',
           }),
           responses: { '200': jsonResponse('Updated', { id: 'doc_1', version: 2 }) },
         },

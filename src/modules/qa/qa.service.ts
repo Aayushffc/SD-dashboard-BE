@@ -53,7 +53,6 @@ export class QaService {
 
     const [
       projects,
-      modules,
       workItems,
       testProfiles,
       suites,
@@ -78,10 +77,6 @@ export class QaService {
           },
           azureConnection: { select: { id: true, azureProject: true } },
         },
-      }),
-      this.prisma.platformModule.findMany({
-        orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-        select: { id: true, code: true, name: true },
       }),
       this.prisma.azureWorkItem.findMany({
         where: whereProject,
@@ -110,7 +105,6 @@ export class QaService {
         where: whereProject,
         include: {
           project: { select: { id: true, code: true, name: true } },
-          module: { select: { id: true, code: true, name: true } },
           repository: { select: { id: true, fullName: true } },
           cases: {
             orderBy: { sortOrder: 'asc' },
@@ -136,7 +130,6 @@ export class QaService {
         where: whereProject,
         include: {
           project: { select: { id: true, code: true, name: true } },
-          module: { select: { id: true, code: true, name: true } },
           repository: { select: { id: true, fullName: true } },
           azureWorkItem: {
             select: { id: true, externalId: true, title: true, state: true },
@@ -167,7 +160,6 @@ export class QaService {
         where: whereProject,
         include: {
           project: { select: { id: true, code: true, name: true } },
-          module: { select: { id: true, code: true, name: true } },
           testCase: { select: { id: true, code: true, title: true } },
           repository: { select: { id: true, fullName: true } },
           reportedBy: { select: { id: true, name: true } },
@@ -213,7 +205,6 @@ export class QaService {
 
     return {
       projects,
-      modules,
       workItems,
       testProfiles,
       suites,
@@ -314,7 +305,6 @@ export class QaService {
         name: dto.name,
         description: dto.description ?? null,
         suiteType: dto.suiteType,
-        moduleId: dto.moduleId ?? null,
         repositoryId: dto.repositoryId ?? null,
         createdById: userId,
         ...(dto.testCaseIds && dto.testCaseIds.length > 0
@@ -357,7 +347,6 @@ export class QaService {
         ...(dto.name !== undefined ? { name: dto.name } : {}),
         ...(dto.description !== undefined ? { description: dto.description } : {}),
         ...(dto.suiteType !== undefined ? { suiteType: dto.suiteType } : {}),
-        ...(dto.moduleId !== undefined ? { moduleId: dto.moduleId } : {}),
         ...(dto.repositoryId !== undefined ? { repositoryId: dto.repositoryId } : {}),
       },
     });
@@ -405,7 +394,6 @@ export class QaService {
         versionTag: dto.versionTag ?? null,
         branchName: dto.branchName ?? null,
         pullRequestNumber: dto.pullRequestNumber ?? null,
-        moduleId: dto.moduleId ?? null,
         repositoryId: dto.repositoryId ?? null,
         azureWorkItemId: dto.azureWorkItemId ?? null,
         createdById: userId,
@@ -467,7 +455,6 @@ export class QaService {
         ...(dto.pullRequestNumber !== undefined
           ? { pullRequestNumber: dto.pullRequestNumber }
           : {}),
-        ...(dto.moduleId !== undefined ? { moduleId: dto.moduleId } : {}),
         ...(dto.repositoryId !== undefined ? { repositoryId: dto.repositoryId } : {}),
         ...(dto.azureWorkItemId !== undefined
           ? { azureWorkItemId: dto.azureWorkItemId }
@@ -492,13 +479,7 @@ export class QaService {
     });
     if (!project) throw new NotFoundException('Project not found.');
 
-    const [mod, workItem, pr, testFiles] = await Promise.all([
-      dto.moduleId
-        ? this.prisma.platformModule.findUnique({
-            where: { id: dto.moduleId },
-            select: { id: true, code: true, name: true, description: true, functionalities: true },
-          })
-        : Promise.resolve(null),
+    const [workItem, pr, testFiles] = await Promise.all([
       dto.azureWorkItemId
         ? this.prisma.azureWorkItem.findUnique({
             where: { id: dto.azureWorkItemId },
@@ -529,7 +510,6 @@ export class QaService {
 
     const searchQuery = [
       dto.prompt,
-      mod?.name,
       workItem?.title,
       pr?.title,
       pr?.changedFiles?.slice(0, 6).join(' '),
@@ -567,7 +547,7 @@ export class QaService {
       try {
         const prompt = `Generate a practical QA test plan (4 to 6 test cases) for project "${project.name}".
 Context:
-- Module: ${mod ? `${mod.code} ${mod.name}: ${mod.description}` : 'General'}
+- Project documentation and code context should guide the test plan.
 - Work Item: ${workItem ? `#${workItem.externalId} (${workItem.workItemType}) ${workItem.title}` : 'None'}
 - Pull Request: ${pr ? `#${pr.prNumber} ${pr.title} | Files: ${pr.changedFiles.slice(0, 12).join(', ')}` : 'None'}
 - Existing test files: ${testFiles.map((f) => f.path).join(', ') || 'None indexed'}
@@ -631,7 +611,7 @@ Return strict JSON:
 
     if (generatedSpecs.length === 0) {
       const subject =
-        workItem?.title || pr?.title || mod?.name || dto.prompt || project.name;
+        workItem?.title || pr?.title || dto.prompt || project.name;
       generatedSpecs.push(
         {
           title: `Verify primary flow for ${subject}`,
@@ -672,7 +652,6 @@ Return strict JSON:
         projectId: dto.projectId,
         name: dto.suiteName.trim(),
         suiteType: 'INTEGRATION',
-        moduleId: dto.moduleId ?? null,
         repositoryId: dto.repositoryId ?? null,
       });
       targetSuiteId = createdSuite.id;
@@ -700,7 +679,6 @@ Return strict JSON:
           testType: spec.testType ?? 'MANUAL',
           automationStatus: spec.automationStatus ?? 'PLANNED',
           automatedFilePath: spec.automatedFilePath ?? null,
-          moduleId: dto.moduleId ?? null,
           repositoryId: dto.repositoryId ?? null,
           azureWorkItemId: dto.azureWorkItemId ?? null,
           pullRequestNumber: dto.pullRequestNumber ?? null,
@@ -1002,7 +980,6 @@ ${recentCommits.map((c) => `${c.sha.slice(0, 7)}: ${c.message.split('\n')[0]}`).
         suspectedCommits: commits.map(
           (c) => `${c.sha.slice(0, 7)}: ${c.message.split('\n')[0]}`,
         ),
-        moduleId: dto.moduleId ?? null,
         testCaseId: dto.testCaseId ?? null,
         runId: dto.runId ?? null,
         resultId: dto.resultId ?? null,

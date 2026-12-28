@@ -10,34 +10,11 @@ datasource db {
 // Enums
 // ============================================================================
 
-enum ModuleStatus {
-  PROPOSED
-  PLANNED
-  IN_PROGRESS
-  IN_REVIEW
-  COMPLETED
-  ON_HOLD
-}
-
 enum Priority {
   CRITICAL
   HIGH
   MEDIUM
   LOW
-}
-
-enum ReleaseStatus {
-  PLANNED
-  IN_PROGRESS
-  COMPLETED
-  ON_HOLD
-}
-
-enum MilestoneStatus {
-  NOT_STARTED
-  IN_PROGRESS
-  COMPLETED
-  DELAYED
 }
 
 enum RequirementType {
@@ -125,19 +102,12 @@ enum DecisionStatus {
 }
 
 enum ActivityAction {
-  MODULE_CREATED
-  MODULE_UPDATED
-  SUBMODULE_CREATED
-  SUBMODULE_UPDATED
-  SUBMODULE_DELETED
   REQUIREMENT_CREATED
   REQUIREMENT_UPDATED
   TASK_CREATED
   TASK_UPDATED
   TASK_COMPLETED
   TASK_DELETED
-  ROADMAP_UPDATED
-  MILESTONE_COMPLETED
   DOCUMENTATION_CREATED
   DOCUMENTATION_UPDATED
   DECISION_RECORDED
@@ -441,7 +411,6 @@ model User {
 
   accounts          Account[]
   sessions          Session[]
-  ownedModules      PlatformModule[]   @relation("ModuleOwner")
   ownedRequirements Requirement[]      @relation("RequirementOwner")
   assignedTasks     Task[]             @relation("TaskAssignee")
   authoredDocs      Document[]         @relation("DocumentAuthor")
@@ -512,109 +481,6 @@ model VerificationToken {
 }
 
 // ============================================================================
-// Platform Modules & Submodules
-// ============================================================================
-
-model PlatformModule {
-  id                      String       @id @default(cuid())
-  code                    String       @unique
-  slug                    String       @unique
-  name                    String
-  shortDescription        String
-  description             String
-  purpose                 String
-  objectives              String?
-  functionalities         Json         @default("[]")
-  architectureNotes       String?
-  technicalConsiderations String?
-  dependenciesNote        String?
-  integrationRequirements String?
-  implementationNotes     String?
-  status                  ModuleStatus @default(PLANNED)
-  priority                Priority     @default(MEDIUM)
-  progress                Int          @default(0)
-  sortOrder               Int          @default(0)
-  createdAt               DateTime     @default(now())
-  updatedAt               DateTime     @updatedAt
-
-  ownerId   String?
-  owner     User?    @relation("ModuleOwner", fields: [ownerId], references: [id], onDelete: SetNull)
-  releaseId String?
-  release   Release? @relation(fields: [releaseId], references: [id], onDelete: SetNull)
-
-  submodules   Submodule[]
-  requirements Requirement[]
-  tasks        Task[]
-  documents    Document[]
-  workflows    WorkflowProcess[]
-  ideas        Idea[]
-  decisions    Decision[]
-  activities   ActivityLog[]
-  qaTestSuites QaTestSuite[]
-  qaTestCases  QaTestCase[]
-  qaDefects    QaDefect[]
-
-  @@index([status, priority])
-}
-
-model Submodule {
-  id          String       @id @default(cuid())
-  name        String
-  description String
-  status      ModuleStatus @default(PLANNED)
-  priority    Priority     @default(MEDIUM)
-  progress    Int          @default(0)
-  sortOrder   Int          @default(0)
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
-
-  moduleId String
-  module   PlatformModule @relation(fields: [moduleId], references: [id], onDelete: Cascade)
-
-  tasks        Task[]
-  requirements Requirement[] @relation("SubmoduleRequirements")
-
-  @@index([moduleId])
-}
-
-// ============================================================================
-// Roadmap, Releases & Milestones
-// ============================================================================
-
-model Release {
-  id          String        @id @default(cuid())
-  code        String        @unique
-  name        String
-  description String
-  status      ReleaseStatus @default(PLANNED)
-  targetDate  DateTime?
-  sortOrder   Int           @default(0)
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
-
-  milestones Milestone[]
-  modules    PlatformModule[]
-}
-
-model Milestone {
-  id          String          @id @default(cuid())
-  title       String
-  description String?
-  status      MilestoneStatus @default(NOT_STARTED)
-  targetDate  DateTime?
-  completedAt DateTime?
-  sortOrder   Int             @default(0)
-  createdAt   DateTime        @default(now())
-  updatedAt   DateTime        @updatedAt
-
-  releaseId String
-  release   Release @relation(fields: [releaseId], references: [id], onDelete: Cascade)
-  tasks     Task[]
-
-  @@index([releaseId, status])
-}
-
-// ============================================================================
 // Requirements & Tasks
 // ============================================================================
 
@@ -631,10 +497,6 @@ model Requirement {
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
 
-  moduleId    String?
-  module      PlatformModule? @relation(fields: [moduleId], references: [id], onDelete: SetNull)
-  submoduleId String?
-  submodule   Submodule?      @relation("SubmoduleRequirements", fields: [submoduleId], references: [id], onDelete: SetNull)
   ownerId     String?
   owner       User?           @relation("RequirementOwner", fields: [ownerId], references: [id], onDelete: SetNull)
 
@@ -643,7 +505,6 @@ model Requirement {
   decisions     Decision[]
   sourceIdea    Idea?
 
-  @@index([moduleId, status])
 }
 
 model Task {
@@ -660,14 +521,8 @@ model Task {
   createdAt           DateTime          @default(now())
   updatedAt           DateTime          @updatedAt
 
-  moduleId      String?
-  module        PlatformModule? @relation(fields: [moduleId], references: [id], onDelete: SetNull)
-  submoduleId   String?
-  submodule     Submodule?      @relation(fields: [submoduleId], references: [id], onDelete: SetNull)
   requirementId String?
   requirement   Requirement?    @relation(fields: [requirementId], references: [id], onDelete: SetNull)
-  milestoneId   String?
-  milestone     Milestone?      @relation(fields: [milestoneId], references: [id], onDelete: SetNull)
   assigneeId    String?
   assignee      User?           @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
 
@@ -676,7 +531,6 @@ model Task {
   subtasks     Task[]  @relation("TaskHierarchy")
 
   @@index([status, priority])
-  @@index([moduleId])
 }
 
 // ============================================================================
@@ -693,10 +547,8 @@ model Document {
   createdAt DateTime         @default(now())
   updatedAt DateTime         @updatedAt
 
-  moduleId      String?
-  module        PlatformModule?       @relation(fields: [moduleId], references: [id], onDelete: SetNull)
-  projectId     String?
-  project       Project?              @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  projectId     String
+  project       Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
   requirementId String?
   requirement   Requirement?          @relation(fields: [requirementId], references: [id], onDelete: SetNull)
   authorId      String?
@@ -766,8 +618,6 @@ model WorkflowProcess {
   createdAt          DateTime       @default(now())
   updatedAt          DateTime       @updatedAt
 
-  moduleId String?
-  module   PlatformModule? @relation(fields: [moduleId], references: [id], onDelete: SetNull)
   ownerId  String?
   owner    User?           @relation("WorkflowOwner", fields: [ownerId], references: [id], onDelete: SetNull)
 }
@@ -783,8 +633,6 @@ model Idea {
   createdAt   DateTime   @default(now())
   updatedAt   DateTime   @updatedAt
 
-  moduleId               String?
-  module                 PlatformModule? @relation(fields: [moduleId], references: [id], onDelete: SetNull)
   authorId               String?
   author                 User?           @relation("IdeaAuthor", fields: [authorId], references: [id], onDelete: SetNull)
   convertedRequirementId String?         @unique
@@ -806,14 +654,11 @@ model Decision {
   createdAt              DateTime       @default(now())
   updatedAt              DateTime       @updatedAt
 
-  moduleId      String?
-  module        PlatformModule? @relation(fields: [moduleId], references: [id], onDelete: SetNull)
   requirementId String?
   requirement   Requirement?    @relation(fields: [requirementId], references: [id], onDelete: SetNull)
   ownerId       String?
   owner         User?           @relation("DecisionOwner", fields: [ownerId], references: [id], onDelete: SetNull)
 
-  @@index([status, moduleId])
 }
 
 // ============================================================================
@@ -830,13 +675,10 @@ model ActivityLog {
   metadata    Json?
   createdAt   DateTime       @default(now())
 
-  moduleId String?
-  module   PlatformModule? @relation(fields: [moduleId], references: [id], onDelete: SetNull)
   actorId  String?
   actor    User?           @relation("ActivityActor", fields: [actorId], references: [id], onDelete: SetNull)
 
   @@index([createdAt(sort: Desc)])
-  @@index([moduleId])
 }
 
 model WorkspaceSetting {
@@ -1758,8 +1600,6 @@ model QaTestSuite {
 
   projectId    String
   project      Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  moduleId     String?
-  module       PlatformModule?       @relation(fields: [moduleId], references: [id], onDelete: SetNull)
   repositoryId String?
   repository   RepositoryConnection? @relation(fields: [repositoryId], references: [id], onDelete: SetNull)
   createdById  String?
@@ -1798,8 +1638,6 @@ model QaTestCase {
 
   projectId       String
   project         Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  moduleId        String?
-  module          PlatformModule?       @relation(fields: [moduleId], references: [id], onDelete: SetNull)
   repositoryId    String?
   repository      RepositoryConnection? @relation(fields: [repositoryId], references: [id], onDelete: SetNull)
   azureWorkItemId String?
@@ -1813,7 +1651,6 @@ model QaTestCase {
 
   @@unique([projectId, code])
   @@index([projectId, lastStatus])
-  @@index([moduleId])
   @@index([azureWorkItemId])
 }
 
@@ -1915,8 +1752,6 @@ model QaDefect {
 
   projectId    String
   project      Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  moduleId     String?
-  module       PlatformModule?       @relation(fields: [moduleId], references: [id], onDelete: SetNull)
   testCaseId   String?
   testCase     QaTestCase?           @relation(fields: [testCaseId], references: [id], onDelete: SetNull)
   runId        String?

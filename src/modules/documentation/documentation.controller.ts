@@ -10,9 +10,9 @@ export class DocumentationController {
   constructor(private readonly docsService: DocumentationService) {}
 
   @RequirePermission('workspace:read')
-  @Get()
-  listWorkspace() {
-    return this.docsService.listWorkspace();
+  @Get('projects/:projectId')
+  listProject(@Param('projectId') projectId: string) {
+    return this.docsService.listProject(projectId);
   }
 
   @RequirePermission('workspace:read')

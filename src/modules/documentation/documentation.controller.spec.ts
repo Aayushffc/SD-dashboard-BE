@@ -6,7 +6,7 @@ describe('DocumentationController', () => {
   let controller: DocumentationController;
 
   const mockDocsService = {
-    listWorkspace: vi.fn(),
+    listProject: vi.fn(),
     getAiContext: vi.fn(),
     create: vi.fn(),
     update: vi.fn(),
@@ -25,11 +25,11 @@ describe('DocumentationController', () => {
     controller = module.get<DocumentationController>(DocumentationController);
   });
 
-  it('lists workspace docs and AI context', async () => {
-    mockDocsService.listWorkspace.mockResolvedValue({ documents: [] });
+  it('lists project docs and AI context', async () => {
+    mockDocsService.listProject.mockResolvedValue({ documents: [] });
     mockDocsService.getAiContext.mockResolvedValue({ summary: 'context' });
 
-    await expect(controller.listWorkspace()).resolves.toEqual({ documents: [] });
+    await expect(controller.listProject('p1')).resolves.toEqual({ documents: [] });
     await expect(controller.getAiContext()).resolves.toEqual({ summary: 'context' });
   });
 
