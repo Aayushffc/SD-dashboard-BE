@@ -12,8 +12,11 @@ export default () => ({
   auth: {
     jwtSecret: process.env.JWT_SECRET ?? '',
     jwtExpiresIn: process.env.JWT_EXPIRES_IN ?? '7d',
-    internalApiSecret:
-      process.env.INTERNAL_API_SECRET ?? 'dev-internal-sync-secret-16chars',
+    internalApiSecret: (
+      process.env.INTERNAL_API_SECRET ?? 'dev-internal-sync-secret-16chars'
+    )
+      .trim()
+      .replace(/^["']|["']$/g, ''),
   },
   integrations: {
     githubToken: process.env.GITHUB_TOKEN ?? '',
