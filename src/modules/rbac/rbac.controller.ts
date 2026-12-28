@@ -31,7 +31,6 @@ export class RbacController {
     return this.rbacService.findPermissions();
   }
 
-  @RequirePermission('settings:manage')
   @Get('roles')
   findRoles() {
     return this.rbacService.findRoles();
