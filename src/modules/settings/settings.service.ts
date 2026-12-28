@@ -26,7 +26,7 @@ export class SettingsService {
   }
 
   async getSettings() {
-    const [workspace, users] = await Promise.all([
+    const [workspace, rawUsers, roles] = await Promise.all([
       this.prisma.workspaceSetting.findUnique({ where: { id: 'default' } }),
       this.prisma.user.findMany({
         orderBy: { createdAt: 'asc' },
@@ -41,7 +41,16 @@ export class SettingsService {
           },
         },
       }),
+      this.prisma.role.findMany({
+        orderBy: [{ isSystem: 'desc' }, { name: 'asc' }],
+        select: { id: true, name: true, isSystem: true, isActive: true },
+      }),
     ]);
+
+    const users = rawUsers.map(({ roleAssignments, ...rest }) => ({
+      ...rest,
+      roles: roleAssignments.map((link) => link.role),
+    }));
 
     const { smtpConfigured, smtpFrom, resendConfigured, resendFrom } =
       this.getEmailCredentialsStatus();
@@ -74,6 +83,7 @@ export class SettingsService {
         resendEnabled,
       },
       users,
+      roles,
       envStatus: {
         githubOAuth: Boolean(
           this.configService.get<string>('integrations.githubClientId') &&
