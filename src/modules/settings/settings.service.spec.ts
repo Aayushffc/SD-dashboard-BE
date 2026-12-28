@@ -15,9 +15,6 @@ describe('SettingsService', () => {
     user: {
       findMany: vi.fn(),
     },
-    role: {
-      findMany: vi.fn(),
-    },
   };
 
   const mockConfigService = {

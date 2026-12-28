@@ -100,6 +100,29 @@ describe('RbacService', () => {
   });
 
   describe('roles', () => {
+    it('should list roles with flattened permission keys', async () => {
+      mockPrisma.role.findMany.mockResolvedValue([
+        {
+          id: 'r1',
+          name: 'Admin',
+          isSystem: true,
+          _count: { permissions: 1, users: 2 },
+          permissions: [{ permission: { key: 'workspace:read' } }],
+        },
+      ]);
+
+      const result = await service.findRoles();
+      expect(result).toEqual([
+        {
+          id: 'r1',
+          name: 'Admin',
+          isSystem: true,
+          _count: { permissions: 1, users: 2 },
+          permissionKeys: ['workspace:read'],
+        },
+      ]);
+    });
+
     it('should throw NotFoundException when role does not exist', async () => {
       mockPrisma.role.findUnique.mockResolvedValue(null);
       await expect(service.findRole('missing')).rejects.toBeInstanceOf(

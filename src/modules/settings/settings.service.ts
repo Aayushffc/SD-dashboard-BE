@@ -26,7 +26,7 @@ export class SettingsService {
   }
 
   async getSettings() {
-    const [workspace, rawUsers, roles] = await Promise.all([
+    const [workspace, rawUsers] = await Promise.all([
       this.prisma.workspaceSetting.findUnique({ where: { id: 'default' } }),
       this.prisma.user.findMany({
         orderBy: { createdAt: 'asc' },
@@ -40,10 +40,6 @@ export class SettingsService {
             include: { role: { select: { id: true, name: true, isActive: true } } },
           },
         },
-      }),
-      this.prisma.role.findMany({
-        orderBy: [{ isSystem: 'desc' }, { name: 'asc' }],
-        select: { id: true, name: true, isSystem: true, isActive: true },
       }),
     ]);
 
@@ -100,7 +96,6 @@ export class SettingsService {
         resendEnabled,
       },
       users,
-      roles,
       envStatus: {
         githubOAuth: Boolean(
           this.configService.get<string>('integrations.githubClientId') &&
