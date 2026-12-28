@@ -64,7 +64,6 @@ export class TicketsService {
       requirementType: dto.requirementType as TemplateRequirementType,
       priority: dto.priority,
       acceptanceCriteria: dto.acceptanceCriteria,
-      strategy: dto.strategy,
       areaPath,
     });
     const csvContent = buildAzureCsv(tickets);

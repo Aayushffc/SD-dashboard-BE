@@ -1,7 +1,5 @@
 import type { GeneratedTicketItem, TicketLayer } from '../ai/ai.service.js';
 
-export type TemplateStrategy = 'FULL_TREE' | 'STORY_TASKS' | 'SINGLE';
-
 export type TemplateRequirementType =
   | 'FUNCTIONAL'
   | 'NON_FUNCTIONAL'
@@ -18,7 +16,6 @@ export interface TemplateTicketInput {
   requirementType: TemplateRequirementType;
   priority: number;
   acceptanceCriteria: string;
-  strategy: TemplateStrategy;
   areaPath: string;
 }
 
@@ -97,6 +94,14 @@ const BLUEPRINTS_BY_TYPE: Record<TemplateRequirementType, TaskBlueprint[]> = {
       tags: ['observability'],
     },
     {
+      layer: 'FE',
+      titlePattern: 'Surface performance feedback & graceful degradation for {{title}}',
+      descriptionPattern:
+        'Ensure the UI reflects loading, throttling, and graceful degradation states for {{title}}.',
+      effort: 2,
+      tags: ['frontend', 'performance'],
+    },
+    {
       layer: 'QA',
       titlePattern: 'Verify non-functional thresholds for {{title}}',
       descriptionPattern:
@@ -131,6 +136,14 @@ const BLUEPRINTS_BY_TYPE: Record<TemplateRequirementType, TaskBlueprint[]> = {
       tags: ['testing'],
     },
     {
+      layer: 'FE',
+      titlePattern: 'Integrate technical changes into the UI for {{title}}',
+      descriptionPattern:
+        'Wire the frontend to the updated technical contract and surface loading and error states for {{title}}.',
+      effort: 2,
+      tags: ['frontend'],
+    },
+    {
       layer: 'QA',
       titlePattern: 'Verify technical behaviour & regression for {{title}}',
       descriptionPattern:
@@ -155,6 +168,14 @@ const BLUEPRINTS_BY_TYPE: Record<TemplateRequirementType, TaskBlueprint[]> = {
         'Validate untrusted input and record auditable events for {{title}}.',
       effort: 3,
       tags: ['security', 'audit'],
+    },
+    {
+      layer: 'FE',
+      titlePattern: 'Add security-aware UI states & access guards for {{title}}',
+      descriptionPattern:
+        'Expose only permitted actions and show clear authorization and error states in the UI for {{title}}.',
+      effort: 2,
+      tags: ['frontend', 'security'],
     },
     {
       layer: 'QA',
@@ -189,6 +210,14 @@ const BLUEPRINTS_BY_TYPE: Record<TemplateRequirementType, TaskBlueprint[]> = {
         'Add observability and a safe rollback path for {{title}}.',
       effort: 3,
       tags: ['observability', 'infrastructure'],
+    },
+    {
+      layer: 'FE',
+      titlePattern: 'Surface environment configuration & status in the UI for {{title}}',
+      descriptionPattern:
+        'Display configuration, health, and connectivity state in the UI for {{title}}.',
+      effort: 2,
+      tags: ['frontend', 'infrastructure'],
     },
     {
       layer: 'QA',
@@ -234,6 +263,14 @@ const BLUEPRINTS_BY_TYPE: Record<TemplateRequirementType, TaskBlueprint[]> = {
     },
   ],
   UX_UI: [
+    {
+      layer: 'BE',
+      titlePattern: 'Provide UI data & state endpoints for {{title}}',
+      descriptionPattern:
+        'Expose or extend the server endpoints and data needed to drive the UI for {{title}}.\n\nScope: {{description}}',
+      effort: 3,
+      tags: ['backend', 'api'],
+    },
     {
       layer: 'FE',
       titlePattern: 'Build UI components & layout for {{title}}',
@@ -356,17 +393,27 @@ function buildTaskSeeds(input: TemplateTicketInput): TaskSeed[] {
 
   const clauses = parseScopeClauses(input.description);
   if (clauses.length >= 2) {
+    const clauseSeeds: TaskSeed[] = clauses.map((clause) => {
+      const layer = inferLayer(clause);
+      return {
+        layer,
+        title: `Implement: ${truncate(clause, 110)}`,
+        description: `From ${input.code} scope: ${clause}.\n\nRequirement: ${input.title}`,
+        effort: 3,
+        tags: ['scope', 'implementation'],
+      };
+    });
+    if (!clauseSeeds.some((seed) => seed.layer === 'FE')) {
+      clauseSeeds.push({
+        layer: 'FE',
+        title: `Integrate UI states for ${truncate(input.title, 100)}`,
+        description: `Connect the frontend to the ${input.code} scope and surface loading, error, and success states.`,
+        effort: 3,
+        tags: ['frontend', 'ui'],
+      });
+    }
     return [
-      ...clauses.map((clause) => {
-        const layer = inferLayer(clause);
-        return {
-          layer,
-          title: `Implement: ${truncate(clause, 110)}`,
-          description: `From ${input.code} scope: ${clause}.\n\nRequirement: ${input.title}`,
-          effort: 3,
-          tags: ['scope', 'implementation'],
-        };
-      }),
+      ...clauseSeeds,
       {
         layer: 'QA' as TicketLayer,
         title: `Add unit & integration tests for ${input.code}`,
@@ -408,63 +455,37 @@ export function buildTemplateTickets(input: TemplateTicketInput): GeneratedTicke
     relevantFiles: [] as string[],
   });
 
-  if (input.strategy !== 'SINGLE') {
-    let parentRef = '';
-
-    if (input.strategy === 'FULL_TREE') {
-      parentRef = 'FEAT-1';
-      tickets.push({
-        ...base(),
-        ref: 'FEAT-1',
-        parentRef: '',
-        workItemType: 'Feature',
-        layer: 'General',
-        title: truncate(input.title, 200),
-        description: truncate(input.description, 1200),
-        acceptanceCriteria,
-        effort: null,
-        tags: `template; feature; ${typeTag}`,
-      });
-    }
-
-    const storyRef = 'STORY-1';
-    tickets.push({
-      ...base(),
-      ref: storyRef,
-      parentRef,
-      workItemType: 'User Story',
-      layer: 'General',
-      title: truncate(input.title, 200),
-      description: truncate(input.description, 1200),
-      acceptanceCriteria,
-      effort: storyPoints,
-      tags: `template; user-story; ${typeTag}`,
-    });
-
-    const seeds = buildTaskSeeds(input);
-    seeds.forEach((seed, index) => {
-      const title = taskTitle(seed.layer, seed.title);
-      tickets.push({
-        ...base(),
-        ref: `TASK-${index + 1}`,
-        parentRef: storyRef,
-        workItemType: 'Task',
-        layer: seed.layer,
-        title: truncate(title, 240),
-        description: seed.description,
-        acceptanceCriteria: `- ${truncate(seed.title, 160)} is completed and verified for ${input.code}.`,
-        effort: seed.effort,
-        tags: buildTaskTags(seed.layer, seed.tags, input.code),
-      });
-    });
-
-    return tickets;
-  }
+  tickets.push({
+    ...base(),
+    ref: 'EPIC-1',
+    parentRef: '',
+    workItemType: 'Epic',
+    layer: 'General',
+    title: truncate(input.title, 200),
+    description: truncate(input.description, 1200),
+    acceptanceCriteria,
+    effort: null,
+    tags: `template; epic; ${typeTag}`,
+  });
 
   tickets.push({
     ...base(),
-    ref: 'STORY-1',
-    parentRef: '',
+    ref: 'FEAT-1',
+    parentRef: 'EPIC-1',
+    workItemType: 'Feature',
+    layer: 'General',
+    title: truncate(input.title, 200),
+    description: truncate(input.description, 1200),
+    acceptanceCriteria,
+    effort: null,
+    tags: `template; feature; ${typeTag}`,
+  });
+
+  const storyRef = 'STORY-1';
+  tickets.push({
+    ...base(),
+    ref: storyRef,
+    parentRef: 'FEAT-1',
     workItemType: 'User Story',
     layer: 'General',
     title: truncate(input.title, 200),
@@ -472,6 +493,23 @@ export function buildTemplateTickets(input: TemplateTicketInput): GeneratedTicke
     acceptanceCriteria,
     effort: storyPoints,
     tags: `template; user-story; ${typeTag}`,
+  });
+
+  const seeds = buildTaskSeeds(input);
+  seeds.forEach((seed, index) => {
+    const title = taskTitle(seed.layer, seed.title);
+    tickets.push({
+      ...base(),
+      ref: `TASK-${index + 1}`,
+      parentRef: storyRef,
+      workItemType: 'Task',
+      layer: seed.layer,
+      title: truncate(title, 240),
+      description: seed.description,
+      acceptanceCriteria: `- ${truncate(seed.title, 160)} is completed and verified for ${input.code}.`,
+      effort: seed.effort,
+      tags: buildTaskTags(seed.layer, seed.tags, input.code),
+    });
   });
 
   return tickets;
