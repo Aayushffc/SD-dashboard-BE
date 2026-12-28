@@ -23,7 +23,7 @@ export class SettingsController {
     return this.settingsService.updateSettings(body);
   }
 
-  @Roles('ADMIN')
+  @RequirePermission('settings:manage')
   @Patch('email-provider')
   updateEmailProvider(
     @Body({ schema: emailProviderSchema }) body: EmailProviderDto,
