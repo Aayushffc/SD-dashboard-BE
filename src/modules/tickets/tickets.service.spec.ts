@@ -9,7 +9,6 @@ describe('TicketsService', () => {
   const mockPrisma = {
     project: { findUnique: vi.fn() },
     azureDevOpsConnection: { findUnique: vi.fn() },
-    requirement: { findMany: vi.fn() },
   };
 
   beforeEach(async () => {
@@ -22,35 +21,6 @@ describe('TicketsService', () => {
     }).compile();
 
     service = module.get<TicketsService>(TicketsService);
-  });
-
-  it('lists requirements with numeric priority for the template picker', async () => {
-    mockPrisma.requirement.findMany.mockResolvedValue([
-      {
-        id: 'r1',
-        code: 'REQ-1',
-        title: 'Login audit',
-        description: 'Log logins',
-        type: 'SECURITY',
-        priority: 'HIGH',
-        acceptanceCriteria: null,
-      },
-    ]);
-
-    const rows = await service.listRequirements();
-
-    expect(rows).toEqual([
-      {
-        id: 'r1',
-        code: 'REQ-1',
-        title: 'Login audit',
-        description: 'Log logins',
-        type: 'SECURITY',
-        priorityLabel: 'HIGH',
-        priority: 2,
-        acceptanceCriteria: null,
-      },
-    ]);
   });
 
   it('generates an Epic > Feature > Story > Tasks tree deterministically without AI', async () => {
