@@ -294,28 +294,50 @@ export class GithubService {
 
     push('explicit-pat', explicitToken);
 
-    const accounts = await this.prisma.account.findMany({
+    if (userId) {
+      const accounts = await this.prisma.account.findMany({
+        where: {
+          userId,
+          provider: { in: [GITHUB_OAUTH_PROVIDER, 'github', GITHUB_PAT_PROVIDER] },
+          access_token: { not: null },
+        },
+        orderBy: { updatedAt: 'desc' },
+        select: { provider: true, access_token: true },
+      });
+
+      const oauthAccounts = accounts.filter(
+        (a) => a.provider === GITHUB_OAUTH_PROVIDER || a.provider === 'github',
+      );
+      const patAccounts = accounts.filter((a) => a.provider === GITHUB_PAT_PROVIDER);
+
+      for (const acc of oauthAccounts) {
+        push('oauth', acc.access_token);
+      }
+      for (const acc of patAccounts) {
+        push('saved-pat', acc.access_token);
+      }
+    }
+
+    push('env-token', this.configService.get<string>('integrations.githubToken'));
+
+    // Workspace-wide fallback so Entra/new users or background syncs never hit GitHub's 60 req/hr unauthenticated IP rate limit when another workspace account has connected GitHub
+    const workspaceAccounts = await this.prisma.account.findMany({
       where: {
-        userId,
-        provider: { in: [GITHUB_OAUTH_PROVIDER, 'github', GITHUB_PAT_PROVIDER] },
+        ...(userId ? { userId: { not: userId } } : {}),
+        provider: { in: [GITHUB_PAT_PROVIDER, GITHUB_OAUTH_PROVIDER, 'github'] },
         access_token: { not: null },
       },
       orderBy: { updatedAt: 'desc' },
+      take: 8,
       select: { provider: true, access_token: true },
     });
 
-    const oauthAccounts = accounts.filter(
-      (a) => a.provider === GITHUB_OAUTH_PROVIDER || a.provider === 'github',
-    );
-    const patAccounts = accounts.filter((a) => a.provider === GITHUB_PAT_PROVIDER);
-
-    for (const acc of oauthAccounts) {
-      push('oauth', acc.access_token);
+    for (const acc of workspaceAccounts) {
+      push(
+        acc.provider === GITHUB_PAT_PROVIDER ? 'workspace-pat' : 'workspace-oauth',
+        acc.access_token,
+      );
     }
-    for (const acc of patAccounts) {
-      push('saved-pat', acc.access_token);
-    }
-    push('env-token', this.configService.get<string>('integrations.githubToken'));
 
     return candidates;
   }
@@ -400,6 +422,11 @@ export class GithubService {
     if (res.status === 403) {
       if (ssoHeader) {
         return `GitHub SSO authorization required for "${owner}". Authorize your token for SSO or save a PAT authorized for "${owner}".`;
+      }
+      if (ghMessage.toLowerCase().includes('rate limit')) {
+        return hadToken
+          ? `GitHub API rate limit exceeded for the active token (${ghMessage}). Wait a few minutes or save another Personal Access Token (PAT) under GitHub Connection.`
+          : `GitHub API rate limit exceeded because no GitHub OAuth or PAT token is connected yet. Connect GitHub OAuth or save a Personal Access Token (PAT) under GitHub Connection.`;
       }
       if (ghMessage.toLowerCase().includes('oauth app')) {
         return `Organization "${owner}" restricts unapproved OAuth Apps (${ghMessage}). Ask an "${owner}" admin to approve this OAuth App, or save a Personal Access Token (PAT) fallback below.`;
