@@ -364,6 +364,7 @@ model User {
   releasePublications    ProjectReleasePublication[] @relation("ReleasePublisher")
   releaseTemplates       ReleaseTemplate[]           @relation("ReleaseTemplateCreator")
   releaseActivities      ReleaseActivityLog[]        @relation("ReleaseActivityActor")
+  roleAssignments        UserRoleAssignment[]
 }
 
 model Account {
@@ -1279,4 +1280,54 @@ model ReleaseActivityLog {
   actor     User?          @relation("ReleaseActivityActor", fields: [actorId], references: [id], onDelete: SetNull)
 
   @@index([releaseId, createdAt(sort: Desc)])
+}
+
+// ============================================================================
+// RBAC: Permission Catalogue, Roles & Mappings
+// ============================================================================
+
+model Permission {
+  id          String           @id @default(cuid())
+  key         String           @unique
+  description String?
+  module      String
+  roles       RolePermission[]
+
+  @@index([module])
+}
+
+model Role {
+  id          String           @id @default(cuid())
+  name        String           @unique
+  description String?
+  isSystem    Boolean          @default(false)
+  isActive    Boolean          @default(true)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  permissions RolePermission[]
+  users       UserRoleAssignment[]
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+  createdAt    DateTime @default(now())
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+}
+
+model UserRoleAssignment {
+  userId    String
+  roleId    String
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+  @@index([roleId])
 }

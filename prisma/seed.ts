@@ -91,6 +91,113 @@ async function main() {
     },
   });
 
+  // 2b. Seed RBAC: permission catalogue, system roles, and user-role backfill
+  const permissionsSeed = [
+    { key: "workspace:read", module: "workspace", description: "View the workspace and its content." },
+    { key: "module:write", module: "modules", description: "Create and edit modules and submodules." },
+    { key: "module:delete", module: "modules", description: "Delete modules and submodules." },
+    { key: "requirement:write", module: "requirements", description: "Create and edit requirements." },
+    { key: "task:write", module: "tasks", description: "Create and edit tasks." },
+    { key: "decision:write", module: "decisions", description: "Record and edit decisions." },
+    { key: "documentation:write", module: "documentation", description: "Create and edit documentation." },
+    { key: "roadmap:write", module: "roadmap", description: "Create and edit roadmap releases and milestones." },
+    { key: "team:manage", module: "users", description: "Manage users and role assignments." },
+    { key: "settings:manage", module: "settings", description: "Manage workspace settings and RBAC." },
+  ];
+
+  const permissionMap: Record<string, string> = {};
+  for (const perm of permissionsSeed) {
+    const saved = await prisma.permission.upsert({
+      where: { key: perm.key },
+      update: { module: perm.module, description: perm.description },
+      create: perm,
+    });
+    permissionMap[perm.key] = saved.id;
+  }
+
+  const systemRolesSeed = [
+    {
+      name: "Admin",
+      description: "Full platform access including user and role management.",
+      permissions: Object.keys(permissionMap),
+    },
+    {
+      name: "Project Manager",
+      description: "Manage roadmap, requirements, tasks, decisions, and documentation.",
+      permissions: [
+        "workspace:read",
+        "module:write",
+        "requirement:write",
+        "task:write",
+        "decision:write",
+        "documentation:write",
+        "roadmap:write",
+      ],
+    },
+    {
+      name: "Team Member",
+      description: "Contribute to modules, requirements, tasks, decisions, and documentation.",
+      permissions: [
+        "workspace:read",
+        "module:write",
+        "requirement:write",
+        "task:write",
+        "decision:write",
+        "documentation:write",
+      ],
+    },
+    {
+      name: "Viewer",
+      description: "Read-only access to the workspace.",
+      permissions: ["workspace:read"],
+    },
+  ];
+
+  const systemRoleMap: Record<string, string> = {};
+  for (const roleSeed of systemRolesSeed) {
+    const saved = await prisma.role.upsert({
+      where: { name: roleSeed.name },
+      update: { description: roleSeed.description, isSystem: true },
+      create: {
+        name: roleSeed.name,
+        description: roleSeed.description,
+        isSystem: true,
+        isActive: true,
+      },
+    });
+    systemRoleMap[roleSeed.name] = saved.id;
+
+    await prisma.rolePermission.deleteMany({ where: { roleId: saved.id } });
+    await prisma.rolePermission.createMany({
+      data: roleSeed.permissions.map((key) => ({
+        roleId: saved.id,
+        permissionId: permissionMap[key],
+      })),
+    });
+  }
+
+  // Backfill user-role links from the legacy User.role enum (idempotent).
+  const legacyRoleToName: Record<string, string> = {
+    ADMIN: "Admin",
+    PROJECT_MANAGER: "Project Manager",
+    TEAM_MEMBER: "Team Member",
+    VIEWER: "Viewer",
+  };
+  const legacyUsers = await prisma.user.findMany({
+    select: { id: true, role: true },
+  });
+  for (const user of legacyUsers) {
+    const roleName = legacyRoleToName[user.role];
+    if (!roleName) continue;
+    await prisma.userRoleAssignment.upsert({
+      where: {
+        userId_roleId: { userId: user.id, roleId: systemRoleMap[roleName] },
+      },
+      update: {},
+      create: { userId: user.id, roleId: systemRoleMap[roleName] },
+    });
+  }
+
   // 3. Seed Roadmap Releases (R1 - R5)
   const releasesData = [
     {
