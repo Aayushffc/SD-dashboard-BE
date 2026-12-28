@@ -87,8 +87,8 @@ export class AuthService {
         data: {
           email,
           name: dto.name || email.split('@')[0],
-          image: dto.image ?? null,
           role: 'TEAM_MEMBER',
+          designation: 'Developer',
           isActive: true,
         },
         select: {

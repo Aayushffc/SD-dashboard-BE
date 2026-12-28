@@ -433,13 +433,14 @@ export class AzureDevopsService {
     }
 
     const baseRedirect = `${cfg.frontendUrl}${returnTo}`;
+    const sep = baseRedirect.includes('?') ? '&' : '?';
 
     if (errorParam) {
-      return `${baseRedirect}?azure_error=${encodeURIComponent(errorDescription || errorParam)}`;
+      return `${baseRedirect}${sep}azure_error=${encodeURIComponent(errorDescription || errorParam)}`;
     }
 
     if (!code || !payload) {
-      return `${baseRedirect}?azure_error=${encodeURIComponent('Expired or invalid Azure OAuth state')}`;
+      return `${baseRedirect}${sep}azure_error=${encodeURIComponent('Expired or invalid Azure OAuth state')}`;
     }
 
     const tokenUrl = `https://login.microsoftonline.com/${encodeURIComponent(cfg.tenantId)}/oauth2/v2.0/token`;
@@ -467,7 +468,7 @@ export class AzureDevopsService {
     };
 
     if (!tokenRes.ok || !tokenJson.access_token) {
-      return `${baseRedirect}?azure_error=${encodeURIComponent(
+      return `${baseRedirect}${sep}azure_error=${encodeURIComponent(
         tokenJson.error_description ?? 'Azure OAuth token exchange failed',
       )}`;
     }
@@ -504,7 +505,7 @@ export class AzureDevopsService {
     }
 
     if (!accountId) {
-      return `${baseRedirect}?azure_error=${encodeURIComponent('Could not determine Azure account identity')}`;
+      return `${baseRedirect}${sep}azure_error=${encodeURIComponent('Could not determine Azure account identity')}`;
     }
 
     const expiresAt = tokenJson.expires_in
@@ -541,7 +542,7 @@ export class AzureDevopsService {
       },
     });
 
-    return `${baseRedirect}?azure=connected`;
+    return `${baseRedirect}${sep}azure=connected`;
   }
 
   async removeConnectedAccount(userId: string, compositeId: string) {
