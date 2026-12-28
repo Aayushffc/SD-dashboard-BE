@@ -66,10 +66,13 @@ describe('RbacService', () => {
       ]);
 
       const result = await service.findPermissions();
-      expect(result).toHaveLength(2);
-      expect(result[0].module).toBe('workspace');
-      expect(result[1].module).toBe('modules');
-      expect(result[1].permissions).toHaveLength(2);
+      expect(result).toHaveLength(3);
+      expect(result.map((group) => group.module)).toEqual([
+        'workspace',
+        'projects',
+        'tasks',
+      ]);
+      expect(result.every((group) => group.permissions.length === 1)).toBe(true);
     });
 
     it('should reject unknown permission keys when assigning', async () => {
