@@ -12,6 +12,33 @@ import {
 export class TicketsService {
   constructor(private readonly prisma: PrismaService) {}
 
+  async listRequirements() {
+    const priorityToNumber: Record<string, number> = {
+      CRITICAL: 1,
+      HIGH: 2,
+      MEDIUM: 3,
+      LOW: 4,
+    };
+    const rows = await this.prisma.requirement.findMany({
+      orderBy: { updatedAt: 'desc' },
+      take: 200,
+      select: {
+        id: true,
+        code: true,
+        title: true,
+        description: true,
+        type: true,
+        priority: true,
+        acceptanceCriteria: true,
+      },
+    });
+    return rows.map((row) => ({
+      ...row,
+      priorityLabel: row.priority,
+      priority: priorityToNumber[row.priority] ?? 3,
+    }));
+  }
+
   async generateFromTemplate(dto: GenerateTemplateTicketsDto) {
     const [project, azureConnection] = await Promise.all([
       dto.projectId

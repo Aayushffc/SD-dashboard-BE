@@ -123,7 +123,7 @@ describe('GithubController', () => {
     mockRepoIntelligence.searchProjectContext.mockResolvedValue([{ filePath: 'src/auth.ts' }]);
     mockGithubService.handleGitHubIntelligenceWebhook.mockResolvedValue({ processed: true });
 
-    await controller.indexRepository(user, 'repo1', { mode: 'incremental' });
+    await controller.indexRepository(user, 'repo1', { mode: 'incremental', background: false });
     await controller.getRepositoryIntelligence(user, 'repo1');
     await controller.searchProjectContext('p1', 'auth', 'repo1,repo2', '5');
     await controller.handleIntelligenceWebhook('push', 'sha256=sig', { ref: 'refs/heads/main' });
