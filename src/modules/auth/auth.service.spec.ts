@@ -43,11 +43,13 @@ describe('AuthService', () => {
 
   const mockPermissions = {
     getForUser: vi.fn(),
+    getRoleNamesForUser: vi.fn(),
   };
 
   beforeEach(async () => {
     vi.clearAllMocks();
     mockPermissions.getForUser.mockResolvedValue(['workspace:read']);
+    mockPermissions.getRoleNamesForUser.mockResolvedValue(['Team Member']);
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AuthService,
@@ -132,6 +134,7 @@ describe('AuthService', () => {
           email: 'a@b.com',
           name: 'Admin',
           permissions: ['workspace:read'],
+          roles: ['Team Member'],
           designation: 'Lead',
           isActive: true,
         },
