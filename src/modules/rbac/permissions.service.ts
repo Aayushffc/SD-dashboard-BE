@@ -39,6 +39,16 @@ export class PermissionsService {
     return keys;
   }
 
+  /** Returns the names of all active roles assigned to the user. */
+  async getRoleNamesForUser(userId: string): Promise<string[]> {
+    const links = await this.prisma.userRoleAssignment.findMany({
+      where: { userId, role: { isActive: true } },
+      select: { role: { select: { name: true } } },
+      orderBy: { role: { name: 'asc' } },
+    });
+    return links.map((link) => link.role.name);
+  }
+
   /** Call after any mutation to roles, role permissions, or user-role assignments. */
   clearCache(userId?: string): void {
     if (userId) {

@@ -54,6 +54,7 @@ export class JwtBearerStrategy {
     return {
       ...user,
       permissions: await this.permissionsService.getForUser(user.id),
+      roles: await this.permissionsService.getRoleNamesForUser(user.id),
     };
   }
 }

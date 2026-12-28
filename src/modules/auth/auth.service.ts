@@ -53,6 +53,7 @@ export class AuthService {
       name: found.name,
       email: found.email,
       permissions: await this.permissionsService.getForUser(found.id),
+      roles: await this.permissionsService.getRoleNamesForUser(found.id),
       designation: found.designation,
       isActive: found.isActive,
     };
@@ -148,6 +149,7 @@ export class AuthService {
       name: existing.name,
       email: existing.email,
       permissions: await this.permissionsService.getForUser(existing.id),
+      roles: await this.permissionsService.getRoleNamesForUser(existing.id),
       designation: existing.designation,
       isActive: existing.isActive,
     };

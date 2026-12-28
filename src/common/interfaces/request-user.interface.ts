@@ -3,6 +3,7 @@ export interface RequestUser {
   name: string;
   email: string;
   permissions: string[];
+  roles: string[];
   designation: string | null;
   isActive: boolean;
 }

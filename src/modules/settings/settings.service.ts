@@ -26,7 +26,7 @@ export class SettingsService {
   }
 
   async getSettings() {
-    const [workspace, users] = await Promise.all([
+    const [workspace, rawUsers, roles] = await Promise.all([
       this.prisma.workspaceSetting.findUnique({ where: { id: 'default' } }),
       this.prisma.user.findMany({
         orderBy: { createdAt: 'asc' },
@@ -41,7 +41,33 @@ export class SettingsService {
           },
         },
       }),
+      this.prisma.role.findMany({
+        orderBy: [{ isSystem: 'desc' }, { name: 'asc' }],
+        select: { id: true, name: true, isSystem: true, isActive: true },
+      }),
     ]);
+
+    const users = rawUsers.map(({ roleAssignments, ...rest }) => {
+      const activeRoleNames = new Set(
+        (roleAssignments ?? [])
+          .filter((a) => a.role.isActive)
+          .map((a) => a.role.name.toLowerCase()),
+      );
+      const derivedRole = activeRoleNames.has('admin')
+        ? 'ADMIN'
+        : activeRoleNames.has('project manager')
+          ? 'PROJECT_MANAGER'
+          : activeRoleNames.has('team member')
+            ? 'TEAM_MEMBER'
+            : activeRoleNames.has('viewer')
+              ? 'VIEWER'
+              : 'TEAM_MEMBER';
+      return {
+        ...rest,
+        role: derivedRole,
+        roles: roleAssignments.map((link) => link.role),
+      };
+    });
 
     const { smtpConfigured, smtpFrom, resendConfigured, resendFrom } =
       this.getEmailCredentialsStatus();
@@ -66,28 +92,6 @@ export class SettingsService {
           ? 'SMTP'
           : 'NONE';
 
-    const mappedUsers = users.map((u) => {
-      const activeRoleNames = new Set(
-        (u.roleAssignments ?? [])
-          .filter((a) => a.role.isActive)
-          .map((a) => a.role.name.toLowerCase()),
-      );
-      const derivedRole = activeRoleNames.has('admin')
-        ? 'ADMIN'
-        : activeRoleNames.has('project manager')
-          ? 'PROJECT_MANAGER'
-          : activeRoleNames.has('team member')
-            ? 'TEAM_MEMBER'
-            : activeRoleNames.has('viewer')
-              ? 'VIEWER'
-              : 'TEAM_MEMBER';
-      return {
-        ...u,
-        role: derivedRole,
-        roles: (u.roleAssignments ?? []).map((a) => a.role),
-      };
-    });
-
     return {
       workspace: {
         ...baseWorkspace,
@@ -95,7 +99,8 @@ export class SettingsService {
         smtpEnabled,
         resendEnabled,
       },
-      users: mappedUsers,
+      users,
+      roles,
       envStatus: {
         githubOAuth: Boolean(
           this.configService.get<string>('integrations.githubClientId') &&
