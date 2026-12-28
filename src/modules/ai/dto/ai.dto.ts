@@ -60,7 +60,28 @@ export const generateMomSchema = z
     }
   });
 
+export const pushAiTicketItemSchema = z.object({
+  ref: z.string().trim().min(1).max(40),
+  parentRef: z.string().trim().max(40).optional().default(''),
+  workItemType: z.string().trim().min(1).max(60),
+  layer: z.enum(['FE', 'BE', 'QA', 'General']).optional().default('General'),
+  title: z.string().trim().min(1).max(255),
+  description: z.string().max(16000).optional().default(''),
+  acceptanceCriteria: z.string().max(16000).optional().default(''),
+  priority: z.coerce.number().int().min(1).max(4).optional().default(2),
+  effort: z.coerce.number().min(0).max(500).nullable().optional().default(null),
+  tags: z.string().max(400).optional().default(''),
+  relevantFiles: z.array(z.string()).max(30).optional().default([]),
+});
+
+export const pushAiTicketsSchema = z.object({
+  azureConnectionId: z.string().min(1, 'Select an Azure DevOps Board first.'),
+  tickets: z.array(pushAiTicketItemSchema).min(1).max(50),
+});
+
 export type AttachedFileDto = z.infer<typeof attachedFileSchema>;
 export type LinkAiContextDto = z.infer<typeof linkAiContextSchema>;
 export type GenerateTicketsDto = z.infer<typeof generateTicketsSchema>;
 export type GenerateMomDto = z.infer<typeof generateMomSchema>;
+export type PushAiTicketItemDto = z.infer<typeof pushAiTicketItemSchema>;
+export type PushAiTicketsDto = z.infer<typeof pushAiTicketsSchema>;

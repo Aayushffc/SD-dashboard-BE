@@ -12,8 +12,11 @@ export default () => ({
   auth: {
     jwtSecret: process.env.JWT_SECRET ?? '',
     jwtExpiresIn: process.env.JWT_EXPIRES_IN ?? '7d',
-    internalApiSecret:
-      process.env.INTERNAL_API_SECRET ?? 'dev-internal-sync-secret-16chars',
+    internalApiSecret: (
+      process.env.INTERNAL_API_SECRET ?? 'dev-internal-sync-secret-16chars'
+    )
+      .trim()
+      .replace(/^["']|["']$/g, ''),
   },
   integrations: {
     githubToken: process.env.GITHUB_TOKEN ?? '',
@@ -38,6 +41,8 @@ export default () => ({
     smtpUser: process.env.SMTP_USER ?? '',
     smtpPass: process.env.SMTP_PASS ?? '',
     smtpFrom: process.env.SMTP_FROM ?? 'engops@internal.local',
+    resendApiKey: (process.env.RESEND_API_KEY ?? '').trim(),
+    resendFrom: (process.env.RESEND_FROM ?? '').trim(),
     teamsWebhookUrl: process.env.TEAMS_WEBHOOK_URL ?? '',
   },
 });

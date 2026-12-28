@@ -65,8 +65,13 @@ export class AuthService {
     internalSecretHeader: string | undefined,
     dto: OAuthSyncDto,
   ): Promise<{ accessToken: string; user: RequestUser }> {
-    const expectedSecret = this.configService.get<string>('auth.internalApiSecret');
-    if (!expectedSecret || internalSecretHeader !== expectedSecret) {
+    const normalizeSecret = (val?: string) =>
+      (val ?? '').trim().replace(/^["']|["']$/g, '');
+    const expectedSecret = normalizeSecret(
+      this.configService.get<string>('auth.internalApiSecret'),
+    );
+    const providedSecret = normalizeSecret(internalSecretHeader);
+    if (!expectedSecret || providedSecret !== expectedSecret) {
       throw new ForbiddenException('Invalid internal sync secret');
     }
 

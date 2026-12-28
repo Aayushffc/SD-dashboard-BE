@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { AiController } from './ai.controller.js';
 import { AiService } from './ai.service.js';
+import { AzureDevopsService } from '../azure-devops/azure-devops.service.js';
 
 describe('AiController', () => {
   let controller: AiController;
@@ -13,13 +14,20 @@ describe('AiController', () => {
     generateMomFromTranscript: vi.fn(),
   };
 
+  const mockAzureDevopsService = {
+    createWorkItemsFromAiTickets: vi.fn(),
+  };
+
   const user = { id: 'u1' } as never;
 
   beforeEach(async () => {
     vi.clearAllMocks();
     const module: TestingModule = await Test.createTestingModule({
       controllers: [AiController],
-      providers: [{ provide: AiService, useValue: mockAiService }],
+      providers: [
+        { provide: AiService, useValue: mockAiService },
+        { provide: AzureDevopsService, useValue: mockAzureDevopsService },
+      ],
     }).compile();
 
     controller = module.get<AiController>(AiController);
@@ -56,5 +64,20 @@ describe('AiController', () => {
     expect(mockAiService.generateMomFromTranscript).toHaveBeenCalledWith({
       transcript: 'Alice: Done.',
     });
+  });
+
+  it('delegates direct Azure DevOps ticket push to AzureDevopsService', async () => {
+    const payload = {
+      azureConnectionId: 'az1',
+      tickets: [{ ref: 'FEAT-1', workItemType: 'Feature', title: 'Auth' }],
+    } as never;
+    const expected = { createdCount: 1, createdItems: [{ ref: 'FEAT-1', externalId: 101 }] };
+    mockAzureDevopsService.createWorkItemsFromAiTickets.mockResolvedValue(expected);
+
+    await expect(controller.pushAzureTickets(user, payload)).resolves.toEqual(expected);
+    expect(mockAzureDevopsService.createWorkItemsFromAiTickets).toHaveBeenCalledWith(
+      'u1',
+      payload,
+    );
   });
 });

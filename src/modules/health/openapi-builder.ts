@@ -799,6 +799,42 @@ export function buildOpenApiDocument() {
           },
         },
       },
+      '/api/ai/push-azure-tickets': {
+        post: {
+          tags: ['AI'],
+          summary: 'Create generated AI tickets directly in Azure DevOps with hierarchy links',
+          requestBody: jsonRequestBody('PushAiTicketsDto', {
+            azureConnectionId: 'az_conn_1',
+            tickets: [
+              {
+                ref: 'FEAT-1',
+                workItemType: 'Feature',
+                layer: 'General',
+                title: 'Webhook Verification',
+                priority: 2,
+              },
+            ],
+          }),
+          responses: {
+            '200': jsonResponse('Created Azure DevOps work item IDs & URLs', {
+              organization: 'MechlinTechno',
+              azureProject: 'EngOps',
+              createdCount: 1,
+              failedCount: 0,
+              createdItems: [
+                {
+                  ref: 'FEAT-1',
+                  externalId: 1428,
+                  workItemType: 'Feature',
+                  url: 'https://dev.azure.com/...',
+                },
+              ],
+              errors: [],
+            }),
+            '400': error400,
+          },
+        },
+      },
       '/api/modules': {
         get: {
           tags: ['Modules'],
@@ -1027,6 +1063,21 @@ export function buildOpenApiDocument() {
             currentPhase: 'Phase 1 — Integrations & AI',
           }),
           responses: { '200': jsonResponse('Updated', { workspaceName: 'Engineering Operations Hub' }) },
+        },
+      },
+      '/api/settings/email-provider': {
+        patch: {
+          tags: ['Settings'],
+          summary: 'Enable/disable SMTP or Resend and choose active email provider (Admin only)',
+          requestBody: jsonRequestBody('EmailProviderDto', {
+            activeEmailProvider: 'RESEND',
+            smtpEnabled: false,
+            resendEnabled: true,
+          }),
+          responses: {
+            '200': jsonResponse('Updated workspace settings and email provider status', {}),
+            '400': jsonResponse('Credentials not configured for selected provider', { message: 'Resend is not available' }),
+          },
         },
       },
       '/api/scheduler': {

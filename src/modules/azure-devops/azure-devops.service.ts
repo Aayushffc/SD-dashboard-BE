@@ -953,4 +953,366 @@ export class AzureDevopsService {
 
     return { deleted: true, deletedWorkItems };
   }
+
+  async createWorkItemsFromAiTickets(
+    userId: string,
+    dto: {
+      azureConnectionId: string;
+      tickets: {
+        ref: string;
+        parentRef?: string;
+        workItemType: string;
+        layer?: string;
+        title: string;
+        description?: string;
+        acceptanceCriteria?: string;
+        priority?: number;
+        effort?: number | null;
+        tags?: string;
+        relevantFiles?: string[];
+      }[];
+    },
+  ) {
+    const conn = await this.prisma.azureDevOpsConnection.findUnique({
+      where: { id: dto.azureConnectionId },
+      select: {
+        id: true,
+        projectId: true,
+        organization: true,
+        azureProject: true,
+      },
+    });
+    if (!conn) {
+      throw new NotFoundException('Selected Azure DevOps connection not found.');
+    }
+
+    const baseProjUrl = `https://dev.azure.com/${encodeURIComponent(
+      conn.organization,
+    )}/${encodeURIComponent(conn.azureProject)}`;
+
+    // Discover valid work item types & supported fields for this Azure project
+    const { response: typesRes, authHeaderUsed } = await this.fetchWithAuthFallback(
+      userId,
+      `${baseProjUrl}/_apis/wit/workitemtypes?api-version=7.1`,
+    );
+    const typesJson = await this.parseAzureJson<{
+      value?: {
+        name: string;
+        fields?: { referenceName?: string }[];
+      }[];
+    }>(
+      typesRes,
+      `reading work item types in "${conn.organization}/${conn.azureProject}"`,
+    );
+
+    const typeCatalog = new Map<string, { name: string; fields: Set<string> }>();
+    for (const itemType of typesJson.value ?? []) {
+      const fields = new Set<string>(
+        (itemType.fields ?? [])
+          .map((f) => f.referenceName)
+          .filter((r): r is string => Boolean(r)),
+      );
+      typeCatalog.set(itemType.name.toLowerCase(), { name: itemType.name, fields });
+    }
+
+    const resolveWorkItemType = (requested: string) => {
+      const lower = requested.trim().toLowerCase();
+      const exact = typeCatalog.get(lower);
+      if (exact) return exact;
+
+      const fallbacks: Record<string, string[]> = {
+        'user story': ['product backlog item', 'issue', 'task'],
+        'product backlog item': ['user story', 'issue', 'task'],
+        feature: ['epic', 'issue', 'task'],
+        epic: ['feature', 'issue', 'task'],
+        bug: ['issue', 'task'],
+        task: ['issue', 'user story', 'product backlog item'],
+      };
+      for (const alt of fallbacks[lower] ?? ['task', 'issue']) {
+        const hit = typeCatalog.get(alt);
+        if (hit) return hit;
+      }
+      const first = typeCatalog.values().next().value;
+      return (
+        first ?? {
+          name: requested,
+          fields: new Set<string>(),
+        }
+      );
+    };
+
+    // Order tickets topologically so parent items are created before their children
+    const remaining = [...dto.tickets];
+    const ordered: typeof dto.tickets = [];
+    const scheduledRefs = new Set<string>();
+    const allRefs = new Set(dto.tickets.map((t) => t.ref));
+
+    while (remaining.length > 0) {
+      let progressed = false;
+      for (let idx = 0; idx < remaining.length; ) {
+        const item = remaining[idx];
+        const parentRef = item.parentRef?.trim() || '';
+        if (!parentRef || !allRefs.has(parentRef) || scheduledRefs.has(parentRef)) {
+          ordered.push(item);
+          scheduledRefs.add(item.ref);
+          remaining.splice(idx, 1);
+          progressed = true;
+        } else {
+          idx += 1;
+        }
+      }
+      if (!progressed) {
+        const next = remaining.shift()!;
+        ordered.push(next);
+        scheduledRefs.add(next.ref);
+      }
+    }
+
+    const escapeHtml = (input: string) =>
+      input
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/\r?\n/g, '<br/>');
+
+    const patchHeaders = {
+      ...this.buildHeaders(authHeaderUsed ?? ''),
+      'Content-Type': 'application/json-patch+json',
+    };
+
+    const refToCreated = new Map<string, { id: number; apiUrl: string }>();
+    const createdItems: {
+      ref: string;
+      parentRef: string;
+      externalId: number;
+      parentExternalId: number | null;
+      workItemType: string;
+      layer: string;
+      title: string;
+      state: string;
+      url: string;
+    }[] = [];
+    const errors: { ref: string; title: string; error: string }[] = [];
+
+    for (const ticket of ordered) {
+      const resolved = resolveWorkItemType(ticket.workItemType);
+      const hasFieldInfo = resolved.fields.size > 0;
+      const supports = (refName: string) => !hasFieldInfo || resolved.fields.has(refName);
+
+      const descParts: string[] = [];
+      if (ticket.description?.trim()) {
+        descParts.push(`<p>${escapeHtml(ticket.description.trim())}</p>`);
+      }
+      if (ticket.relevantFiles && ticket.relevantFiles.length > 0) {
+        descParts.push(
+          `<p><strong>Referenced Files:</strong><br/><code>${ticket.relevantFiles
+            .map((f) => escapeHtml(f))
+            .join('<br/>')}</code></p>`,
+        );
+      }
+
+      const patchOps: { op: 'add'; path: string; value: unknown }[] = [
+        {
+          op: 'add',
+          path: '/fields/System.Title',
+          value: ticket.title.slice(0, 255),
+        },
+      ];
+
+      if (descParts.length > 0 && supports('System.Description')) {
+        patchOps.push({
+          op: 'add',
+          path: '/fields/System.Description',
+          value: descParts.join(''),
+        });
+      }
+
+      if (
+        ticket.acceptanceCriteria?.trim() &&
+        supports('Microsoft.VSTS.Common.AcceptanceCriteria')
+      ) {
+        patchOps.push({
+          op: 'add',
+          path: '/fields/Microsoft.VSTS.Common.AcceptanceCriteria',
+          value: `<div>${escapeHtml(ticket.acceptanceCriteria.trim())}</div>`,
+        });
+      }
+
+      if (
+        typeof ticket.priority === 'number' &&
+        supports('Microsoft.VSTS.Common.Priority')
+      ) {
+        patchOps.push({
+          op: 'add',
+          path: '/fields/Microsoft.VSTS.Common.Priority',
+          value: Math.min(4, Math.max(1, ticket.priority)),
+        });
+      }
+
+      if (typeof ticket.effort === 'number' && ticket.effort >= 0) {
+        if (supports('Microsoft.VSTS.Scheduling.Effort')) {
+          patchOps.push({
+            op: 'add',
+            path: '/fields/Microsoft.VSTS.Scheduling.Effort',
+            value: ticket.effort,
+          });
+        } else if (supports('Microsoft.VSTS.Scheduling.StoryPoints')) {
+          patchOps.push({
+            op: 'add',
+            path: '/fields/Microsoft.VSTS.Scheduling.StoryPoints',
+            value: ticket.effort,
+          });
+        } else if (supports('Microsoft.VSTS.Scheduling.OriginalEstimate')) {
+          patchOps.push({
+            op: 'add',
+            path: '/fields/Microsoft.VSTS.Scheduling.OriginalEstimate',
+            value: ticket.effort,
+          });
+        }
+      }
+
+      const tagParts = [
+        ...(ticket.tags
+          ? ticket.tags
+              .split(/[;,]/)
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : []),
+        ...(ticket.layer && ticket.layer !== 'General' ? [ticket.layer] : []),
+      ];
+      if (tagParts.length > 0 && supports('System.Tags')) {
+        patchOps.push({
+          op: 'add',
+          path: '/fields/System.Tags',
+          value: Array.from(new Set(tagParts)).join('; '),
+        });
+      }
+
+      const parentCreated = ticket.parentRef ? refToCreated.get(ticket.parentRef) : undefined;
+      if (parentCreated) {
+        patchOps.push({
+          op: 'add',
+          path: '/relations/-',
+          value: {
+            rel: 'System.LinkTypes.Hierarchy-Reverse',
+            url: parentCreated.apiUrl,
+            attributes: { comment: 'Linked from EngOps Hub AI Ticket Generator' },
+          },
+        });
+      }
+
+      try {
+        const createUrl = `${baseProjUrl}/_apis/wit/workitems/${encodeURIComponent(
+          `$${resolved.name}`,
+        )}?api-version=7.1`;
+        const res = await fetch(createUrl, {
+          method: 'POST',
+          headers: patchHeaders,
+          body: JSON.stringify(patchOps),
+        });
+
+        const raw = await res.text();
+        if (!res.ok || raw.trimStart().startsWith('<')) {
+          let errMsg = `HTTP ${res.status}`;
+          try {
+            const parsedErr = JSON.parse(raw) as { message?: string };
+            if (parsedErr.message) errMsg = parsedErr.message;
+          } catch {
+            // keep status fallback
+          }
+          errors.push({ ref: ticket.ref, title: ticket.title, error: errMsg });
+          continue;
+        }
+
+        const created = JSON.parse(raw) as {
+          id: number;
+          url?: string;
+          fields?: Record<string, unknown>;
+          _links?: { html?: { href?: string } };
+        };
+
+        const fields = created.fields ?? {};
+        const actualType = fieldString(fields['System.WorkItemType'], resolved.name);
+        const actualState = fieldString(fields['System.State'], 'New');
+        const actualTitle = fieldString(fields['System.Title'], ticket.title);
+        const htmlUrl =
+          created._links?.html?.href ??
+          `${baseProjUrl}/_workitems/edit/${created.id}`;
+        const apiUrl =
+          created.url ??
+          `https://dev.azure.com/${encodeURIComponent(conn.organization)}/_apis/wit/workItems/${created.id}`;
+
+        refToCreated.set(ticket.ref, { id: created.id, apiUrl });
+
+        await this.prisma.azureWorkItem.upsert({
+          where: {
+            projectId_externalId: {
+              projectId: conn.projectId,
+              externalId: created.id,
+            },
+          },
+          update: {
+            title: actualTitle,
+            workItemType: actualType,
+            state: actualState,
+            priority: typeof ticket.priority === 'number' ? ticket.priority : null,
+            url: htmlUrl,
+          },
+          create: {
+            projectId: conn.projectId,
+            externalId: created.id,
+            title: actualTitle,
+            workItemType: actualType,
+            state: actualState,
+            priority: typeof ticket.priority === 'number' ? ticket.priority : null,
+            url: htmlUrl,
+          },
+        });
+
+        createdItems.push({
+          ref: ticket.ref,
+          parentRef: ticket.parentRef ?? '',
+          externalId: created.id,
+          parentExternalId: parentCreated?.id ?? null,
+          workItemType: actualType,
+          layer: ticket.layer ?? 'General',
+          title: actualTitle,
+          state: actualState,
+          url: htmlUrl,
+        });
+      } catch (err) {
+        errors.push({
+          ref: ticket.ref,
+          title: ticket.title,
+          error: err instanceof Error ? err.message : 'Failed to create work item',
+        });
+      }
+    }
+
+    if (createdItems.length > 0) {
+      const totalCount = await this.prisma.azureWorkItem.count({
+        where: { projectId: conn.projectId },
+      });
+      await this.prisma.azureDevOpsConnection.update({
+        where: { id: conn.id },
+        data: { lastSyncedAt: new Date(), workItemCount: totalCount },
+      });
+    }
+
+    if (createdItems.length === 0 && errors.length > 0) {
+      throw new BadRequestException(
+        `Azure DevOps rejected work item creation: ${errors[0].error}`,
+      );
+    }
+
+    return {
+      organization: conn.organization,
+      azureProject: conn.azureProject,
+      projectId: conn.projectId,
+      createdCount: createdItems.length,
+      failedCount: errors.length,
+      createdItems,
+      errors,
+    };
+  }
 }

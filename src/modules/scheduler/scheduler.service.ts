@@ -264,17 +264,46 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  getProviderStatus() {
+  async getProviderStatus() {
     const smtpHost = this.config.get<string>('integrations.smtpHost') ?? '';
     const smtpUser = this.config.get<string>('integrations.smtpUser') ?? '';
     const smtpPass = this.config.get<string>('integrations.smtpPass') ?? '';
     const smtpFrom = this.config.get<string>('integrations.smtpFrom') ?? 'engops@internal.local';
+    const resendApiKey = this.config.get<string>('integrations.resendApiKey') ?? '';
+    const resendFrom = this.config.get<string>('integrations.resendFrom') ?? '';
     const teamsWebhookUrl = this.config.get<string>('integrations.teamsWebhookUrl') ?? '';
 
+    const smtpConfigured = Boolean(smtpHost && smtpUser && smtpPass);
+    const resendConfigured = Boolean(resendApiKey);
+
+    const setting = await this.prisma.workspaceSetting.findUnique({
+      where: { id: 'default' },
+      select: {
+        activeEmailProvider: true,
+        smtpEnabled: true,
+        resendEnabled: true,
+      },
+    });
+
+    const smtpEnabled = Boolean(setting?.smtpEnabled) && smtpConfigured;
+    const resendEnabled = Boolean(setting?.resendEnabled) && resendConfigured;
+    const activeEmailProvider =
+      setting?.activeEmailProvider === 'RESEND' && resendEnabled
+        ? 'RESEND'
+        : setting?.activeEmailProvider === 'SMTP' && smtpEnabled
+          ? 'SMTP'
+          : 'NONE';
+
     return {
-      smtpConfigured: Boolean(smtpHost && smtpUser && smtpPass),
+      smtpConfigured,
       smtpHost: smtpHost || null,
       smtpFrom,
+      resendConfigured,
+      resendFrom: resendFrom || null,
+      smtpEnabled,
+      resendEnabled,
+      activeEmailProvider,
+      emailReady: activeEmailProvider !== 'NONE',
       teamsWebhookConfigured: Boolean(teamsWebhookUrl),
     };
   }
@@ -368,7 +397,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
         totalRules: automationRules.length,
         activeRules,
       },
-      providerStatus: this.getProviderStatus(),
+      providerStatus: await this.getProviderStatus(),
       schedules,
       templates,
       destinations,
@@ -1453,49 +1482,126 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
         return { ok: false, error: 'No email recipients configured on destination' };
       }
 
-      const smtpHost = this.config.get<string>('integrations.smtpHost') ?? '';
-      const smtpPort = this.config.get<number>('integrations.smtpPort') ?? 587;
-      const smtpUser = this.config.get<string>('integrations.smtpUser') ?? '';
-      const smtpPass = this.config.get<string>('integrations.smtpPass') ?? '';
-      const smtpFrom = this.config.get<string>('integrations.smtpFrom') ?? 'engops@internal.local';
+      const providerStatus = await this.getProviderStatus();
+      const cc = params.destination?.ccRecipients?.length
+        ? params.destination.ccRecipients
+        : undefined;
+      const bcc = params.destination?.bccRecipients?.length
+        ? params.destination.bccRecipients
+        : undefined;
+      const escapedBody = params.body
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      const htmlBody = `<div style="font-family:Inter,Arial,sans-serif;line-height:1.55;color:#111827"><p style="font-size:12px;color:#6b7280;margin-bottom:8px;">Project: <strong>${params.projectName}</strong> &middot; ${params.contentType}</p><pre style="white-space:pre-wrap;font-family:inherit;margin:0">${escapedBody}</pre></div>`;
 
-      if (!smtpHost || !smtpUser || !smtpPass) {
-        return {
-          ok: true,
-          message: `Simulated SMTP delivery to ${to.join(', ')} (configure SMTP_HOST/USER/PASS for live dispatch)`,
-        };
+      if (providerStatus.activeEmailProvider === 'RESEND') {
+        const resendApiKey = this.config.get<string>('integrations.resendApiKey') ?? '';
+        const resendFrom =
+          providerStatus.resendFrom ||
+          providerStatus.smtpFrom ||
+          'EngOps Hub <onboarding@resend.dev>';
+
+        try {
+          const res = await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${resendApiKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              from: resendFrom,
+              to,
+              ...(cc ? { cc } : {}),
+              ...(bcc ? { bcc } : {}),
+              subject: params.subject,
+              text: params.body,
+              html: htmlBody,
+            }),
+          });
+
+          const rawText = await res.text();
+          if (!res.ok) {
+            let errDetail = rawText.slice(0, 180);
+            try {
+              const errJson = JSON.parse(rawText) as { message?: string; error?: string };
+              errDetail = errJson.message || errJson.error || errDetail;
+            } catch {
+              // ignore non-JSON body
+            }
+            return {
+              ok: false,
+              error: `Resend HTTP ${res.status}${errDetail ? `: ${errDetail}` : ''}`,
+            };
+          }
+
+          let resendId = 'sent';
+          try {
+            const parsed = JSON.parse(rawText) as { id?: string };
+            if (parsed.id) resendId = parsed.id;
+          } catch {
+            // ignore
+          }
+          return {
+            ok: true,
+            message: `Resend sent (${resendId}) to ${to.length} recipient(s)`,
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Resend delivery failed',
+          };
+        }
       }
 
-      try {
-        const transporter = nodemailer.createTransport({
-          host: smtpHost,
-          port: smtpPort,
-          secure: smtpPort === 465,
-          auth: { user: smtpUser, pass: smtpPass },
-        });
-        const info = await transporter.sendMail({
-          from: smtpFrom,
-          to: to.join(', '),
-          cc: params.destination?.ccRecipients?.length
-            ? params.destination.ccRecipients.join(', ')
-            : undefined,
-          bcc: params.destination?.bccRecipients?.length
-            ? params.destination.bccRecipients.join(', ')
-            : undefined,
-          subject: params.subject,
-          text: params.body,
-          html: `<div style="font-family:Inter,Arial,sans-serif;line-height:1.55;color:#111827"><p style="font-size:12px;color:#6b7280;margin-bottom:8px;">Project: <strong>${params.projectName}</strong> &middot; ${params.contentType}</p><pre style="white-space:pre-wrap;font-family:inherit;margin:0">${params.body.replace(/</g, '&lt;')}</pre></div>`,
-        });
-        return {
-          ok: true,
-          message: `SMTP sent (${info.messageId}) to ${to.length} recipient(s)`,
-        };
-      } catch (err) {
+      if (providerStatus.activeEmailProvider === 'SMTP') {
+        const smtpHost = this.config.get<string>('integrations.smtpHost') ?? '';
+        const smtpPort = this.config.get<number>('integrations.smtpPort') ?? 587;
+        const smtpUser = this.config.get<string>('integrations.smtpUser') ?? '';
+        const smtpPass = this.config.get<string>('integrations.smtpPass') ?? '';
+        const smtpFrom = providerStatus.smtpFrom || 'engops@internal.local';
+
+        try {
+          const transporter = nodemailer.createTransport({
+            host: smtpHost,
+            port: smtpPort,
+            secure: smtpPort === 465,
+            auth: { user: smtpUser, pass: smtpPass },
+          });
+          const info = await transporter.sendMail({
+            from: smtpFrom,
+            to: to.join(', '),
+            cc: cc?.join(', '),
+            bcc: bcc?.join(', '),
+            subject: params.subject,
+            text: params.body,
+            html: htmlBody,
+          });
+          return {
+            ok: true,
+            message: `SMTP sent (${info.messageId}) to ${to.length} recipient(s)`,
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'SMTP delivery failed',
+          };
+        }
+      }
+
+      if (!providerStatus.smtpConfigured && !providerStatus.resendConfigured) {
         return {
           ok: false,
-          error: err instanceof Error ? err.message : 'SMTP delivery failed',
+          error:
+            'No email provider credentials configured (set RESEND_API_KEY or SMTP credentials on the server).',
         };
       }
+
+      return {
+        ok: false,
+        error:
+          'Email delivery is disabled. Enable SMTP or Resend in Workspace Settings.',
+      };
     }
 
     if (params.channelType === 'MICROSOFT_TEAMS') {

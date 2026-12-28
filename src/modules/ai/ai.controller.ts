@@ -19,12 +19,18 @@ import {
   generateTicketsSchema,
   type LinkAiContextDto,
   linkAiContextSchema,
+  type PushAiTicketsDto,
+  pushAiTicketsSchema,
 } from './dto/ai.dto.js';
 import { AiService } from './ai.service.js';
+import { AzureDevopsService } from '../azure-devops/azure-devops.service.js';
 
 @Controller('ai')
 export class AiController {
-  constructor(private readonly aiService: AiService) {}
+  constructor(
+    private readonly aiService: AiService,
+    private readonly azureDevopsService: AzureDevopsService,
+  ) {}
 
   @Get('workspace')
   getWorkspace() {
@@ -66,5 +72,15 @@ export class AiController {
   @HttpCode(200)
   generateMom(@Body({ schema: generateMomSchema }) body: GenerateMomDto) {
     return this.aiService.generateMomFromTranscript(body);
+  }
+
+  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @Post('push-azure-tickets')
+  @HttpCode(200)
+  pushAzureTickets(
+    @CurrentUser() user: RequestUser,
+    @Body({ schema: pushAiTicketsSchema }) body: PushAiTicketsDto,
+  ) {
+    return this.azureDevopsService.createWorkItemsFromAiTickets(user.id, body);
   }
 }

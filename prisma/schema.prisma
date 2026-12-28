@@ -313,6 +313,12 @@ enum ReleaseApprovalDecision {
   CHANGES_REQUESTED
 }
 
+enum EmailProvider {
+  NONE
+  SMTP
+  RESEND
+}
+
 // ============================================================================
 // Authentication & Team Models (Auth.js + RBAC)
 // ============================================================================
@@ -709,12 +715,15 @@ model ActivityLog {
 }
 
 model WorkspaceSetting {
-  id              String   @id @default("default")
-  workspaceName   String   @default("Engineering Operations Hub")
-  currentPhase    String   @default("Phase 0 — Foundation Workspace")
-  description     String?
-  defaultTimezone String   @default("UTC")
-  updatedAt       DateTime @updatedAt
+  id                  String        @id @default("default")
+  workspaceName       String        @default("Engineering Operations Hub")
+  currentPhase        String        @default("Phase 0 — Foundation Workspace")
+  description         String?
+  defaultTimezone     String        @default("UTC")
+  activeEmailProvider EmailProvider @default(NONE)
+  smtpEnabled         Boolean       @default(false)
+  resendEnabled       Boolean       @default(false)
+  updatedAt           DateTime      @updatedAt
 }
 
 // ============================================================================
