@@ -4,7 +4,7 @@ services:
     runtime: node
     plan: free
     region: singapore
-    buildCommand: npm ci && npm run build
+    buildCommand: npm install --include=dev && npm run build
     startCommand: npm run start:render
     healthCheckPath: /api/health
     envVars:
@@ -32,6 +32,14 @@ services:
         value: https://sd-dashboard-be.onrender.com/api/github/oauth/callback
       - key: GITHUB_TOKEN
         sync: false
+      - key: AZURE_CLIENT_ID
+        sync: false
+      - key: AZURE_CLIENT_SECRET
+        sync: false
+      - key: AZURE_TENANT_ID
+        sync: false
+      - key: AZURE_OAUTH_REDIRECT_URI
+        value: https://sd-dashboard-be.onrender.com/api/azure-devops/oauth/callback
       - key: AZURE_DEVOPS_PAT
         sync: false
       - key: AZURE_DEVOPS_ORG
