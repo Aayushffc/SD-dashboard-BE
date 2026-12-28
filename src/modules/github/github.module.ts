@@ -3,6 +3,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 import { GithubController } from './github.controller.js';
 import { GithubService } from './github.service.js';
+import { RepoIntelligenceService } from './repo-intelligence.service.js';
 
 @Module({
   imports: [
@@ -16,7 +17,7 @@ import { GithubService } from './github.service.js';
     }),
   ],
   controllers: [GithubController],
-  providers: [GithubService],
-  exports: [GithubService],
+  providers: [GithubService, RepoIntelligenceService],
+  exports: [GithubService, RepoIntelligenceService],
 })
 export class GithubModule {}

@@ -48,6 +48,10 @@ services:
         sync: false
       - key: GROQ_MODEL
         value: openai/gpt-oss-120b
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_EMBEDDING_MODEL
+        value: gemini-embedding-001
       - key: OPENAI_API_KEY
         sync: false
       - key: AWS_BEDROCK_MODEL_ID

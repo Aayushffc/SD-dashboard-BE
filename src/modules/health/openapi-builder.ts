@@ -646,6 +646,51 @@ export function buildOpenApiDocument() {
           },
         },
       },
+      '/api/github/repos/{id}/index': {
+        post: {
+          tags: ['GitHub'],
+          summary: 'Run full or incremental 4-layer indexing (Files, AST Symbols, Docs, Gemini pgvector embeddings)',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('IndexRepoDto', { mode: 'full' }),
+          responses: {
+            '200': jsonResponse('Indexing summary', {
+              repositoryId: 'repo_1',
+              mode: 'full',
+              indexedCommitSha: 'a1b2c3d',
+              filesProcessed: 64,
+              embeddedChunks: 120,
+            }),
+          },
+        },
+      },
+      '/api/github/repos/{id}/intelligence': {
+        get: {
+          tags: ['GitHub'],
+          summary: 'Get 4-layer repository intelligence (freshness SHA, files, AST symbols, test links, doc health, branches, tags, issues)',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: {
+            '200': jsonResponse('Repository intelligence payload', {}),
+          },
+        },
+      },
+      '/api/github/projects/{projectId}/search': {
+        get: {
+          tags: ['GitHub'],
+          summary: 'Semantic pgvector + AST dependency search across a Hub Project repositories',
+          parameters: [
+            { name: 'projectId', in: 'path', required: true, schema: { type: 'string' } },
+            { name: 'q', in: 'query', required: true, schema: { type: 'string' } },
+          ],
+          responses: { '200': jsonResponse('Ranked code, doc, and test matches', []) },
+        },
+      },
+      '/api/github/webhooks': {
+        post: {
+          tags: ['GitHub'],
+          summary: 'Public GitHub webhook receiver for incremental push indexing and PR/workflow/issue sync',
+          responses: { '200': jsonResponse('Webhook event processed', { processed: true }) },
+        },
+      },
       '/api/github/repos/{id}/import-docs': {
         post: {
           tags: ['GitHub'],

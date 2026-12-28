@@ -319,6 +319,46 @@ enum EmailProvider {
   RESEND
 }
 
+enum RepoFileType {
+  DOC
+  SOURCE
+  TEST
+  CONFIG
+  WORKFLOW
+  SCHEMA
+  OTHER
+}
+
+enum CodeSymbolKind {
+  FUNCTION
+  CLASS
+  METHOD
+  INTERFACE
+  ROUTE
+  MODEL
+  COMPONENT
+}
+
+enum EmbeddingChunkType {
+  CODE_SYMBOL
+  DOC_SECTION
+  TEST_FILE
+}
+
+enum RepoIndexingStatus {
+  IDLE
+  INDEXING
+  INDEXED
+  FAILED
+}
+
+enum RepoDocSyncMode {
+  READ_ONLY
+  LOCAL_ONLY
+  PR_BASED
+  RESTRICTED
+}
+
 // ============================================================================
 // Authentication & Team Models (Auth.js + RBAC)
 // ============================================================================
@@ -752,39 +792,63 @@ model Project {
   schedules       DeliverySchedule[]
   deliveries      DeliveryExecution[]
   automationRules AutomationRule[]
-  projectReleases ProjectRelease[]
+  projectReleases  ProjectRelease[]
   releaseTemplates ReleaseTemplate[]
+  indexedFiles     RepoIndexedFile[]
+  codeSymbols      RepoCodeSymbol[]
+  fileDependencies RepoFileDependency[]
+  docSections      RepoDocSection[]
+  embeddingChunks  RepoEmbeddingChunk[]
+  repoBranches     RepoBranch[]
+  repoTags         RepoTag[]
+  repoIssues       RepoIssue[]
 }
 
 model RepositoryConnection {
-  id            String    @id @default(cuid())
-  provider      String    @default("GITHUB")
-  owner         String
-  repo          String
-  fullName      String    @unique
-  defaultBranch String    @default("main")
-  url           String
-  description   String?
-  isPrivate     Boolean   @default(false)
-  starsCount    Int       @default(0)
-  openPrCount   Int       @default(0)
-  readmeContent String?
+  id                  String             @id @default(cuid())
+  provider            String             @default("GITHUB")
+  owner               String
+  repo                String
+  fullName            String             @unique
+  defaultBranch       String             @default("main")
+  url                 String
+  description         String?
+  language            String?
+  visibility          String?
+  isPrivate           Boolean            @default(false)
+  starsCount          Int                @default(0)
+  openPrCount         Int                @default(0)
+  readmeContent       String?
   readmeSyncedAt      DateTime?
   lastSyncedAt        DateTime?
-  autoReleaseOnPush   Boolean   @default(false)
-  autoReleaseBranches String[]  @default([])
-  autoPublishToGitHub Boolean   @default(true)
-  autoReleaseNotify   Boolean   @default(true)
+  indexedCommitSha    String?
+  indexedBranch       String?
+  lastIndexedAt       DateTime?
+  indexingStatus      RepoIndexingStatus @default(IDLE)
+  indexingError       String?
+  docSyncMode         RepoDocSyncMode    @default(PR_BASED)
+  autoReleaseOnPush   Boolean            @default(false)
+  autoReleaseBranches String[]           @default([])
+  autoPublishToGitHub Boolean            @default(true)
+  autoReleaseNotify   Boolean            @default(true)
   githubWebhookId     String?
-  createdAt           DateTime  @default(now())
-  updatedAt           DateTime  @updatedAt
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
 
   projectId String
   project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
-  workflowRuns GitHubWorkflowRun[]
-  pullRequests GitHubPullRequest[]
-  releases     ProjectRelease[]
+  workflowRuns     GitHubWorkflowRun[]
+  pullRequests     GitHubPullRequest[]
+  releases         ProjectRelease[]
+  indexedFiles     RepoIndexedFile[]
+  codeSymbols      RepoCodeSymbol[]
+  fileDependencies RepoFileDependency[]
+  docSections      RepoDocSection[]
+  embeddingChunks  RepoEmbeddingChunk[]
+  branches         RepoBranch[]
+  tags             RepoTag[]
+  issues           RepoIssue[]
 
   @@index([projectId])
 }
@@ -812,22 +876,205 @@ model GitHubWorkflowRun {
 }
 
 model GitHubPullRequest {
-  id           String   @id @default(cuid())
-  prNumber     Int
-  title        String
-  author       String?
-  state        String
-  sourceBranch String?
-  targetBranch String?
-  htmlUrl      String
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id                  String   @id @default(cuid())
+  prNumber            Int
+  title               String
+  author              String?
+  state               String
+  sourceBranch        String?
+  targetBranch        String?
+  htmlUrl             String
+  changedFilesCount   Int      @default(0)
+  changedFiles        String[] @default([])
+  reviewCommentsCount Int      @default(0)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
   repositoryId String
   repository   RepositoryConnection @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
 
   @@unique([repositoryId, prNumber])
   @@index([repositoryId, state])
+}
+
+model RepoIndexedFile {
+  id            String       @id @default(cuid())
+  path          String
+  extension     String       @default("")
+  fileType      RepoFileType @default(OTHER)
+  sha           String
+  sizeBytes     Int          @default(0)
+  lastCommitSha String?
+  isDeleted     Boolean      @default(false)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  repositoryId String
+  repository   RepositoryConnection @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  projectId    String
+  project      Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  symbols          RepoCodeSymbol[]
+  docSections      RepoDocSection[]
+  outgoingDeps     RepoFileDependency[] @relation("DependencySource")
+  incomingDeps     RepoFileDependency[] @relation("DependencyTarget")
+
+  @@unique([repositoryId, path])
+  @@index([projectId, fileType])
+  @@index([repositoryId, isDeleted])
+}
+
+model RepoCodeSymbol {
+  id          String         @id @default(cuid())
+  filePath    String
+  name        String
+  kind        CodeSymbolKind
+  signature   String?
+  routeMethod String?
+  routePath   String?
+  startLine   Int            @default(1)
+  endLine     Int            @default(1)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  fileId       String
+  file         RepoIndexedFile      @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  repositoryId String
+  repository   RepositoryConnection @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  projectId    String
+  project      Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([repositoryId, kind])
+  @@index([projectId, name])
+  @@index([fileId])
+}
+
+model RepoFileDependency {
+  id         String   @id @default(cuid())
+  rawImport  String
+  isTestLink Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  sourceFileId String
+  sourceFile   RepoIndexedFile      @relation("DependencySource", fields: [sourceFileId], references: [id], onDelete: Cascade)
+  targetFileId String?
+  targetFile   RepoIndexedFile?     @relation("DependencyTarget", fields: [targetFileId], references: [id], onDelete: SetNull)
+  repositoryId String
+  repository   RepositoryConnection @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  projectId    String
+  project      Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([sourceFileId, rawImport])
+  @@index([repositoryId, isTestLink])
+  @@index([targetFileId])
+  @@index([projectId])
+}
+
+model RepoDocSection {
+  id                String   @id @default(cuid())
+  filePath          String
+  heading           String
+  level             Int      @default(1)
+  startLine         Int      @default(1)
+  endLine           Int      @default(1)
+  content           String
+  codeSnippetsCount Int      @default(0)
+  linkedPaths       String[] @default([])
+  brokenLinks       String[] @default([])
+  sourceCommitSha   String?
+  isOutdated        Boolean  @default(false)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  fileId       String
+  file         RepoIndexedFile      @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  repositoryId String
+  repository   RepositoryConnection @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  projectId    String
+  project      Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([repositoryId, isOutdated])
+  @@index([projectId])
+  @@index([fileId])
+}
+
+model RepoEmbeddingChunk {
+  id          String                        @id @default(cuid())
+  chunkType   EmbeddingChunkType
+  filePath    String
+  symbolName  String?
+  startLine   Int                           @default(1)
+  endLine     Int                           @default(1)
+  commitSha   String?
+  content     String
+  contentHash String
+  embedding   Unsupported("vector(768)")?
+  createdAt   DateTime                      @default(now())
+  updatedAt   DateTime                      @updatedAt
+
+  repositoryId String
+  repository   RepositoryConnection @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  projectId    String
+  project      Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([repositoryId, chunkType])
+  @@index([projectId, chunkType])
+  @@index([contentHash])
+  @@index([repositoryId, filePath])
+}
+
+model RepoBranch {
+  id          String   @id @default(cuid())
+  name        String
+  commitSha   String
+  isProtected Boolean  @default(false)
+  isDefault   Boolean  @default(false)
+  updatedAt   DateTime @updatedAt
+
+  repositoryId String
+  repository   RepositoryConnection @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  projectId    String
+  project      Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([repositoryId, name])
+  @@index([projectId])
+}
+
+model RepoTag {
+  id        String   @id @default(cuid())
+  name      String
+  commitSha String
+  createdAt DateTime @default(now())
+
+  repositoryId String
+  repository   RepositoryConnection @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  projectId    String
+  project      Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([repositoryId, name])
+  @@index([projectId])
+}
+
+model RepoIssue {
+  id            String   @id @default(cuid())
+  issueNumber   Int
+  title         String
+  state         String
+  author        String?
+  labels        String[] @default([])
+  commentsCount Int      @default(0)
+  htmlUrl       String
+  body          String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  repositoryId String
+  repository   RepositoryConnection @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  projectId    String
+  project      Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([repositoryId, issueNumber])
+  @@index([projectId, state])
 }
 
 model AzureDevOpsConnection {

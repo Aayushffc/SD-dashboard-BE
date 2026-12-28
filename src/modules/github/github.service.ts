@@ -1,7 +1,12 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
   BadRequestException,
+  forwardRef,
+  Inject,
   Injectable,
   NotFoundException,
+  Optional,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -12,6 +17,7 @@ import type {
   DispatchWorkflowDto,
   ImportDocsDto,
 } from './dto/github.dto.js';
+import { RepoIntelligenceService } from './repo-intelligence.service.js';
 
 const GITHUB_OAUTH_PROVIDER = 'github-oauth';
 const GITHUB_PAT_PROVIDER = 'github-pat';
@@ -224,6 +230,9 @@ export class GithubService {
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
     private readonly jwtService: JwtService,
+    @Optional()
+    @Inject(forwardRef(() => RepoIntelligenceService))
+    private readonly repoIntelligence?: RepoIntelligenceService,
   ) {}
 
   private getOAuthConfig() {
@@ -286,6 +295,19 @@ export class GithubService {
     push('env-token', this.configService.get<string>('integrations.githubToken'));
 
     return candidates;
+  }
+
+  async fetchGitHubApi(
+    userId: string,
+    url: string,
+    options: {
+      method?: string;
+      headers?: Record<string, string>;
+      body?: string;
+      explicitToken?: string | null;
+    } = {},
+  ): Promise<{ response: Response; tokenUsed: string | null }> {
+    return this.fetchWithTokenFallback(userId, url, options);
   }
 
   private async fetchWithTokenFallback(
@@ -1050,7 +1072,7 @@ export class GithubService {
     return existing;
   }
 
-  private async fetchRawRepoFile(
+  async fetchRawRepoFile(
     userId: string,
     owner: string,
     repo: string,
@@ -1182,6 +1204,8 @@ export class GithubService {
       default_branch: string;
       html_url: string;
       description: string | null;
+      language?: string | null;
+      visibility?: string | null;
       private: boolean;
       stargazers_count: number;
     };
@@ -1322,6 +1346,8 @@ export class GithubService {
         defaultBranch: repoJson.default_branch,
         url: repoJson.html_url,
         description: repoJson.description,
+        language: repoJson.language ?? null,
+        visibility: repoJson.visibility ?? (repoJson.private ? 'private' : 'public'),
         isPrivate: repoJson.private,
         starsCount: repoJson.stargazers_count,
         openPrCount,
@@ -1337,6 +1363,8 @@ export class GithubService {
         defaultBranch: repoJson.default_branch,
         url: repoJson.html_url,
         description: repoJson.description,
+        language: repoJson.language ?? null,
+        visibility: repoJson.visibility ?? (repoJson.private ? 'private' : 'public'),
         isPrivate: repoJson.private,
         starsCount: repoJson.stargazers_count,
         openPrCount,
@@ -1436,6 +1464,29 @@ export class GithubService {
       }
     }
 
+    let intelligenceResult: {
+      indexedCommitSha: string | null;
+      filesProcessed: number;
+      embeddedChunks: number;
+    } | null = null;
+    if (this.repoIntelligence) {
+      try {
+        const indexed = await this.repoIntelligence.indexRepository({
+          repositoryId: savedRepo.id,
+          userId,
+          mode: savedRepo.indexedCommitSha ? 'incremental' : 'full',
+          explicitToken,
+        });
+        intelligenceResult = {
+          indexedCommitSha: indexed.indexedCommitSha,
+          filesProcessed: indexed.filesProcessed,
+          embeddedChunks: indexed.embeddedChunks,
+        };
+      } catch {
+        // Non-fatal: basic sync still succeeds even if deep indexing fails
+      }
+    }
+
     return {
       fullName: repoJson.full_name,
       runsCount: runs.length,
@@ -1443,6 +1494,7 @@ export class GithubService {
       docsImportedCount,
       projectCode: hubProject?.code ?? null,
       projectName: hubProject?.name ?? null,
+      intelligence: intelligenceResult,
     };
   }
 
@@ -2015,7 +2067,15 @@ export class GithubService {
       body: JSON.stringify({
         name: 'web',
         active: true,
-        events: ['push', 'pull_request'],
+        events: [
+          'push',
+          'pull_request',
+          'create',
+          'delete',
+          'release',
+          'workflow_run',
+          'issues',
+        ],
         config: {
           url: params.webhookUrl,
           content_type: 'json',
@@ -2049,5 +2109,80 @@ export class GithubService {
       `https://api.github.com/repos/${owner}/${repo}/hooks/${params.webhookId}`,
       { method: 'DELETE' },
     );
+  }
+
+  async handleGitHubIntelligenceWebhook(params: {
+    event: string;
+    signatureHeader?: string;
+    payload: Record<string, unknown>;
+  }) {
+    const secret = this.configService.get<string>('integrations.githubWebhookSecret')?.trim();
+    if (secret) {
+      if (!params.signatureHeader?.startsWith('sha256=')) {
+        throw new UnauthorizedException('Missing GitHub webhook signature');
+      }
+      const expected = `sha256=${createHmac('sha256', secret)
+        .update(JSON.stringify(params.payload))
+        .digest('hex')}`;
+      const a = Buffer.from(expected);
+      const b = Buffer.from(params.signatureHeader);
+      if (a.length !== b.length || !timingSafeEqual(a, b)) {
+        throw new UnauthorizedException('Invalid GitHub webhook signature');
+      }
+    }
+
+    const repoObj = params.payload.repository as { full_name?: string } | undefined;
+    const fullName = repoObj?.full_name;
+    if (!fullName) {
+      return { ignored: true, reason: 'Missing repository.full_name' };
+    }
+
+    const repo = await this.prisma.repositoryConnection.findUnique({
+      where: { fullName },
+      include: { project: { select: { ownerId: true } } },
+    });
+    if (!repo) {
+      return { ignored: true, reason: `Repository ${fullName} not connected` };
+    }
+
+    if (params.event === 'push' && this.repoIntelligence) {
+      if (params.payload.deleted === true) {
+        return { ignored: true, reason: 'Branch deletion ignored' };
+      }
+      const ref = typeof params.payload.ref === 'string' ? params.payload.ref : '';
+      const branch = ref.replace(/^refs\/heads\//, '');
+      if (branch && branch !== repo.defaultBranch) {
+        return { ignored: true, reason: `Push to non-default branch ${branch} ignored for index` };
+      }
+      const beforeSha = typeof params.payload.before === 'string' ? params.payload.before : null;
+      const afterSha = typeof params.payload.after === 'string' ? params.payload.after : null;
+      const result = await this.repoIntelligence.indexRepository({
+        repositoryId: repo.id,
+        userId: repo.project.ownerId,
+        mode: 'incremental',
+        beforeSha,
+        afterSha,
+      });
+      return { processed: true, event: 'push', ...result };
+    }
+
+    if (
+      (params.event === 'pull_request' ||
+        params.event === 'workflow_run' ||
+        params.event === 'issues' ||
+        params.event === 'create' ||
+        params.event === 'delete' ||
+        params.event === 'release') &&
+      this.repoIntelligence
+    ) {
+      const result = await this.repoIntelligence.indexRepository({
+        repositoryId: repo.id,
+        userId: repo.project.ownerId,
+        mode: 'incremental',
+      });
+      return { processed: true, event: params.event, ...result };
+    }
+
+    return { ignored: true, reason: `Event ${params.event} ignored` };
   }
 }

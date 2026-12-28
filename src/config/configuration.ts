@@ -36,6 +36,10 @@ export default () => ({
     azureDevOpsOrg: process.env.AZURE_DEVOPS_ORG ?? '',
     groqApiKey: process.env.GROQ_API_KEY ?? '',
     groqModel: process.env.GROQ_MODEL ?? 'openai/gpt-oss-120b',
+    geminiApiKey: (process.env.GEMINI_API_KEY ?? '').trim(),
+    geminiEmbeddingModel:
+      (process.env.GEMINI_EMBEDDING_MODEL ?? 'gemini-embedding-001').trim() ||
+      'gemini-embedding-001',
     smtpHost: process.env.SMTP_HOST ?? '',
     smtpPort: Number(process.env.SMTP_PORT ?? 587),
     smtpUser: process.env.SMTP_USER ?? '',

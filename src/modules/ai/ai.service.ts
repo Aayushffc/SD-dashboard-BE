@@ -1,8 +1,9 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import mammoth from 'mammoth';
 import { extractText as extractPdfText } from 'unpdf';
 import { PrismaService } from '../../database/prisma.service.js';
+import { RepoIntelligenceService } from '../github/repo-intelligence.service.js';
 import type {
   GenerateMomDto,
   GenerateTicketsDto,
@@ -216,6 +217,7 @@ export class AiService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
+    @Optional() private readonly repoIntelligence?: RepoIntelligenceService,
   ) {}
 
   async getWorkspace() {
@@ -669,6 +671,34 @@ export class AiService {
           .map((w) => `#${w.externalId} [${w.workItemType} | ${w.state}] ${w.title}`)
           .join('\n')}`,
       );
+    }
+
+    if (this.repoIntelligence && project?.id && dto.includeCodeContext !== false) {
+      try {
+        const semanticQuery = dto.requirement.trim() || 'architecture API models tests';
+        const semanticHits = await this.repoIntelligence.searchProjectContext({
+          projectId: project.id,
+          query: semanticQuery,
+          repositoryIds: targetRepoIds,
+          limit: 6,
+        });
+        if (semanticHits.length > 0) {
+          contextSections.push(
+            `### SEMANTIC CODE & DOC GRAPH MATCHES (pgvector + AST):\n${semanticHits
+              .map(
+                (h) =>
+                  `- [${h.chunkType}] ${h.repositoryName}/${h.filePath}:L${h.startLine}-${h.endLine}${
+                    h.symbolName ? ` (${h.symbolName})` : ''
+                  }\n  Related docs: ${h.relatedDocs.join(', ') || 'none'} | Covering tests: ${
+                    h.relatedTests.join(', ') || 'none'
+                  }\n  ${h.content.slice(0, 600)}`,
+              )
+              .join('\n\n')}`,
+          );
+        }
+      } catch {
+        // Non-fatal fallback to standard repo context
+      }
     }
 
     const attachedFiles = dto.attachedFiles ?? [];

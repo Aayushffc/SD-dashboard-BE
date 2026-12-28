@@ -74,7 +74,7 @@ export class AiController {
     return this.aiService.generateMomFromTranscript(body);
   }
 
-  @Roles('ADMIN', 'PROJECT_MANAGER', 'TEAM_MEMBER')
+  @RequirePermission('integration:write')
   @Post('push-azure-tickets')
   @HttpCode(200)
   pushAzureTickets(

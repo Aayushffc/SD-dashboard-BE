@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   HttpCode,
   Param,
   Post,
@@ -21,16 +22,22 @@ import {
   dispatchWorkflowSchema,
   type ImportDocsDto,
   importDocsSchema,
+  type IndexRepoDto,
+  indexRepoSchema,
   type SavePatDto,
   savePatSchema,
   type SyncRepoDto,
   syncRepoSchema,
 } from './dto/github.dto.js';
 import { GithubService } from './github.service.js';
+import { RepoIntelligenceService } from './repo-intelligence.service.js';
 
 @Controller('github')
 export class GithubController {
-  constructor(private readonly githubService: GithubService) {}
+  constructor(
+    private readonly githubService: GithubService,
+    private readonly repoIntelligence: RepoIntelligenceService,
+  ) {}
 
   @Get()
   listWorkspace(@CurrentUser() user: RequestUser) {
@@ -181,5 +188,64 @@ export class GithubController {
   @Delete('repos/:id')
   remove(@Param('id') id: string) {
     return this.githubService.remove(id);
+  }
+
+  @RequirePermission('integration:write')
+  @Post('repos/:id/index')
+  @HttpCode(200)
+  indexRepository(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body({ schema: indexRepoSchema }) body: IndexRepoDto,
+  ) {
+    return this.repoIntelligence.indexRepository({
+      repositoryId: id,
+      userId: user.id,
+      mode: body.mode,
+    });
+  }
+
+  @Get('repos/:id/intelligence')
+  getRepositoryIntelligence(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+  ) {
+    return this.repoIntelligence.getRepositoryIntelligence(user.id, id);
+  }
+
+  @Get('projects/:projectId/search')
+  searchProjectContext(
+    @Param('projectId') projectId: string,
+    @Query('q') query: string,
+    @Query('repoIds') repoIds?: string,
+    @Query('limit') limit?: string,
+  ) {
+    const parsedLimit = limit ? Number(limit) : undefined;
+    return this.repoIntelligence.searchProjectContext({
+      projectId,
+      query: query ?? '',
+      repositoryIds: repoIds
+        ? repoIds
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined,
+      limit: parsedLimit && Number.isFinite(parsedLimit) ? parsedLimit : undefined,
+    });
+  }
+
+  @Public()
+  @Post('webhooks')
+  @HttpCode(200)
+  handleIntelligenceWebhook(
+    @Headers('x-github-event') event: string,
+    @Headers('x-hub-signature-256') signature: string | undefined,
+    @Body() payload: Record<string, unknown>,
+  ) {
+    return this.githubService.handleGitHubIntelligenceWebhook({
+      event: event || 'push',
+      signatureHeader: signature,
+      payload,
+    });
   }
 }

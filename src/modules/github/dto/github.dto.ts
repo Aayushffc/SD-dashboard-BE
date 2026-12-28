@@ -28,8 +28,13 @@ export const dispatchWorkflowSchema = z.object({
   inputs: z.record(z.string(), z.string()).optional(),
 });
 
+export const indexRepoSchema = z.object({
+  mode: z.enum(['full', 'incremental']).optional().default('full'),
+});
+
 export type ConnectRepoDto = z.infer<typeof connectRepoSchema>;
 export type SyncRepoDto = z.infer<typeof syncRepoSchema>;
 export type SavePatDto = z.infer<typeof savePatSchema>;
 export type ImportDocsDto = z.infer<typeof importDocsSchema>;
 export type DispatchWorkflowDto = z.infer<typeof dispatchWorkflowSchema>;
+export type IndexRepoDto = z.infer<typeof indexRepoSchema>;
