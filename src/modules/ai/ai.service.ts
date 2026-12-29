@@ -1316,7 +1316,9 @@ export class AiService {
       'Project Scope & Architecture Brief';
 
     const providedTechStack = (parsed.providedTechStack ?? []).filter(Boolean);
-    const providedLower = new Set(providedTechStack.map((t) => t.toLowerCase()));
+    const providedLower = new Set(
+      providedTechStack.map((t) => t.toLowerCase()),
+    );
 
     return {
       model,
@@ -1327,7 +1329,11 @@ export class AiService {
       summary: parsed.summary?.trim() || '',
       providedTechStack,
       recommendedTechStack: (parsed.recommendedTechStack ?? [])
-        .filter((item) => item.technology?.trim() && !providedLower.has(item.technology.trim().toLowerCase()))
+        .filter(
+          (item) =>
+            item.technology?.trim() &&
+            !providedLower.has(item.technology.trim().toLowerCase()),
+        )
         .slice(0, 6)
         .map((item) => ({
           category: item.category?.trim() || 'Stack',

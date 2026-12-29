@@ -189,9 +189,18 @@ export const createReleaseFromPrSchema = z.object({
   repositoryId: z.string().trim().min(1, 'Repository is required'),
   branch: z.string().trim().min(1, 'Branch is required').max(120),
   prNumber: z.number().int().positive().optional().nullable(),
+  prNumbers: z.array(z.number().int().positive()).max(30).optional(),
+  commitShas: z.array(z.string().trim().min(4)).max(50).optional(),
+  generateNotesNow: z.boolean().default(false),
   version: z.string().trim().max(60).optional().nullable(),
   name: z.string().trim().max(140).optional().nullable(),
   environment: projectReleaseEnvironmentEnum.optional().nullable(),
+});
+
+export const collectPrsIntoReleaseSchema = z.object({
+  branch: z.string().trim().min(1).max(120).optional(),
+  prNumbers: z.array(z.number().int().positive()).max(30).default([]),
+  commitShas: z.array(z.string().trim().min(4)).max(50).default([]),
 });
 
 export const repoAutomationSchema = z.object({
@@ -213,4 +222,5 @@ export type PublishReleaseDto = z.infer<typeof publishReleaseSchema>;
 export type CreateReleaseTemplateDto = z.infer<typeof createReleaseTemplateSchema>;
 export type UpdateReleaseTemplateDto = z.infer<typeof updateReleaseTemplateSchema>;
 export type CreateReleaseFromPrDto = z.infer<typeof createReleaseFromPrSchema>;
+export type CollectPrsIntoReleaseDto = z.infer<typeof collectPrsIntoReleaseSchema>;
 export type RepoAutomationDto = z.infer<typeof repoAutomationSchema>;

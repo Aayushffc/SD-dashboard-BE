@@ -17,6 +17,7 @@ import {
   addManualChangeSchema,
   approvalDecisionSchema,
   collectChangesSchema,
+  collectPrsIntoReleaseSchema,
   createReleaseFromPrSchema,
   createReleaseSchema,
   createReleaseTemplateSchema,
@@ -30,6 +31,7 @@ import {
   type AddManualChangeDto,
   type ApprovalDecisionDto,
   type CollectChangesDto,
+  type CollectPrsIntoReleaseDto,
   type CreateReleaseDto,
   type CreateReleaseFromPrDto,
   type CreateReleaseTemplateDto,
@@ -189,6 +191,16 @@ export class ReleasesController {
     @CurrentUser() user: RequestUser,
   ) {
     return this.releasesService.collectChanges(id, body, user.id);
+  }
+
+  @Post(':id/collect-prs')
+  @RequirePermission('release:write')
+  collectPrsIntoRelease(
+    @Param('id') id: string,
+    @Body({ schema: collectPrsIntoReleaseSchema }) body: CollectPrsIntoReleaseDto,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.releasesService.collectPrsIntoRelease(id, body, user.id);
   }
 
   @Post(':id/changes')
