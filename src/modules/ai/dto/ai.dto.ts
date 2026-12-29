@@ -16,7 +16,7 @@ export const linkAiContextSchema = z.object({
 export const generateTicketsSchema = z
   .object({
     requirement: z.string().trim().max(8000).optional().default(''),
-    projectId: z.string().optional().nullable(),
+    projectId: z.string().trim().min(1, 'Select a Project first.'),
     repositoryId: z.string().optional().nullable(),
     repositoryIds: z.array(z.string().min(1)).max(6).optional(),
     azureConnectionId: z.string().optional().nullable(),

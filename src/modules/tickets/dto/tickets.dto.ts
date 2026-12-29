@@ -21,7 +21,7 @@ export const generateTemplateTicketsSchema = z.object({
   priority: z.coerce.number().int().min(1).max(4).optional().default(2),
   acceptanceCriteria: z.string().trim().max(4000).optional().default(''),
   requirementCode: z.string().trim().max(40).optional(),
-  projectId: z.string().optional().nullable(),
+  projectId: z.string().trim().min(1, 'Select a Project first.'),
   azureConnectionId: z.string().optional().nullable(),
 });
 

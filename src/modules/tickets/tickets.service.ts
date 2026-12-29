@@ -13,20 +13,24 @@ export class TicketsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async generateFromTemplate(dto: GenerateTemplateTicketsDto) {
-    const [project, azureConnection] = await Promise.all([
-      dto.projectId
-        ? this.prisma.project.findUnique({
-            where: { id: dto.projectId },
-            select: { id: true, code: true, name: true },
-          })
-        : Promise.resolve(null),
+    const [project, rawAzureConnection] = await Promise.all([
+      this.prisma.project.findUnique({
+        where: { id: dto.projectId },
+        select: { id: true, code: true, name: true },
+      }),
       dto.azureConnectionId
         ? this.prisma.azureDevOpsConnection.findUnique({
             where: { id: dto.azureConnectionId },
-            select: { organization: true, azureProject: true },
+            select: { organization: true, azureProject: true, projectId: true },
           })
         : Promise.resolve(null),
     ]);
+
+    const azureConnection =
+      rawAzureConnection &&
+      (!rawAzureConnection.projectId || !project || rawAzureConnection.projectId === project.id)
+        ? rawAzureConnection
+        : null;
 
     const areaPath = azureConnection?.azureProject || project?.name || 'Engineering';
     const code = dto.requirementCode?.trim() || 'REQ';

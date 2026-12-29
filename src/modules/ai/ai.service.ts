@@ -558,34 +558,38 @@ export class AiService {
       );
     }
 
-    const project = dto.projectId
-      ? await this.prisma.project.findUnique({
-          where: { id: dto.projectId },
-          include: {
-            repositories: { orderBy: { lastSyncedAt: 'desc' } },
-            azureConnection: true,
-          },
-        })
-      : null;
+    const project = await this.prisma.project.findUnique({
+      where: { id: dto.projectId },
+      include: {
+        repositories: { orderBy: { lastSyncedAt: 'desc' } },
+        azureConnection: true,
+      },
+    });
+    if (!project) {
+      throw new NotFoundException('Selected Project not found.');
+    }
 
+    const allowedRepoIds = new Set(project.repositories.map((r) => r.id));
     const requestedRepoIds = Array.from(
       new Set([
         ...(dto.repositoryIds ?? []),
         ...(dto.repositoryId ? [dto.repositoryId] : []),
       ]),
-    );
+    ).filter((id) => allowedRepoIds.has(id));
+
     const targetRepoIds =
       requestedRepoIds.length > 0
         ? requestedRepoIds.slice(0, 5)
-        : (project?.repositories.map((r) => r.id).slice(0, 5) ?? []);
+        : project.repositories.map((r) => r.id).slice(0, 5);
 
-    const targetAzureConn = dto.azureConnectionId
-      ? await this.prisma.azureDevOpsConnection.findUnique({
-          where: { id: dto.azureConnectionId },
-        })
-      : project?.azureConnection ?? null;
+    const targetAzureConn =
+      dto.azureConnectionId && project.azureConnection?.id === dto.azureConnectionId
+        ? project.azureConnection
+        : !dto.azureConnectionId
+          ? project.azureConnection
+          : null;
 
-    const azureProjectId = targetAzureConn?.projectId ?? project?.id ?? null;
+    const azureProjectId = targetAzureConn?.projectId ?? project.id;
 
     const docProjectIds = Array.from(
       new Set(
