@@ -208,6 +208,7 @@ export const repoAutomationSchema = z.object({
   autoReleaseBranches: z.array(z.string().trim().min(1)).default([]),
   autoPublishToGitHub: z.boolean().optional(),
   autoReleaseNotify: z.boolean().optional(),
+  autoReleaseDestinationIds: z.array(z.string().trim().min(1)).optional(),
 });
 
 export type CreateReleaseDto = z.infer<typeof createReleaseSchema>;

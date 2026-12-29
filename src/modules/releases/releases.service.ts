@@ -230,6 +230,7 @@ export class ReleasesService {
             autoReleaseBranches: true,
             autoPublishToGitHub: true,
             autoReleaseNotify: true,
+            autoReleaseDestinationIds: true,
             githubWebhookId: true,
           },
         }),
@@ -1840,6 +1841,9 @@ export class ReleasesService {
         ...(dto.autoReleaseNotify !== undefined
           ? { autoReleaseNotify: dto.autoReleaseNotify }
           : {}),
+        ...(dto.autoReleaseDestinationIds !== undefined
+          ? { autoReleaseDestinationIds: dto.autoReleaseDestinationIds }
+          : {}),
         githubWebhookId: webhookId,
       },
       select: {
@@ -1849,6 +1853,7 @@ export class ReleasesService {
         autoReleaseBranches: true,
         autoPublishToGitHub: true,
         autoReleaseNotify: true,
+        autoReleaseDestinationIds: true,
         githubWebhookId: true,
       },
     });
@@ -2254,10 +2259,16 @@ export class ReleasesService {
         .filter((id): id is string => Boolean(id)),
     );
 
-    const projectDestinations = repo.autoReleaseNotify
+    const selectedDestIds = repo.autoReleaseDestinationIds ?? [];
+    const shouldDirectNotify = repo.autoReleaseNotify && selectedDestIds.length > 0;
+    const projectDestinations = shouldDirectNotify
       ? (
           await this.prisma.deliveryDestination.findMany({
-            where: { isActive: true, projectId: repo.projectId },
+            where: {
+              isActive: true,
+              projectId: repo.projectId,
+              id: { in: selectedDestIds },
+            },
           })
         ).filter((d) => !ruleDispatchedDestIds.has(d.id))
       : [];

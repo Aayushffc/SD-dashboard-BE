@@ -513,9 +513,10 @@ model RepositoryConnection {
   docSyncMode         RepoDocSyncMode    @default(PR_BASED)
   autoReleaseOnPush   Boolean            @default(false)
   autoReleaseBranches String[]           @default([])
-  autoPublishToGitHub Boolean            @default(true)
-  autoReleaseNotify   Boolean            @default(true)
-  githubWebhookId     String?
+  autoPublishToGitHub       Boolean            @default(true)
+  autoReleaseNotify         Boolean            @default(true)
+  autoReleaseDestinationIds String[]           @default([])
+  githubWebhookId           String?
   createdAt           DateTime           @default(now())
   updatedAt           DateTime           @updatedAt
 
