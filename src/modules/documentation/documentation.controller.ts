@@ -21,6 +21,22 @@ export class DocumentationController {
     return this.docsService.getAiContext();
   }
 
+  @RequirePermission('workspace:read')
+  @Get(':id/revisions')
+  listRevisions(@Param('id') id: string) {
+    return this.docsService.listRevisions(id);
+  }
+
+  @RequirePermission('documentation:write')
+  @Post(':id/revisions/:revisionId/restore')
+  restoreRevision(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Param('revisionId') revisionId: string,
+  ) {
+    return this.docsService.restoreRevision(user.id, id, revisionId);
+  }
+
   @RequirePermission('documentation:write')
   @Post()
   create(

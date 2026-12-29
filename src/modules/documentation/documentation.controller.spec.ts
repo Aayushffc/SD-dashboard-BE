@@ -8,6 +8,8 @@ describe('DocumentationController', () => {
   const mockDocsService = {
     listProject: vi.fn(),
     getAiContext: vi.fn(),
+    listRevisions: vi.fn(),
+    restoreRevision: vi.fn(),
     create: vi.fn(),
     update: vi.fn(),
     remove: vi.fn(),
@@ -46,5 +48,20 @@ describe('DocumentationController', () => {
     expect(mockDocsService.create).toHaveBeenCalledWith('u1', dto);
     expect(mockDocsService.update).toHaveBeenCalledWith('u1', 'd1', dto);
     expect(mockDocsService.remove).toHaveBeenCalledWith('d1');
+  });
+
+  it('lists and restores document revisions', async () => {
+    mockDocsService.listRevisions.mockResolvedValue({ currentVersion: 2, revisions: [] });
+    mockDocsService.restoreRevision.mockResolvedValue({ id: 'd1', version: 3 });
+
+    await expect(controller.listRevisions('d1')).resolves.toEqual({
+      currentVersion: 2,
+      revisions: [],
+    });
+    await expect(controller.restoreRevision(user, 'd1', 'r1')).resolves.toEqual({
+      id: 'd1',
+      version: 3,
+    });
+    expect(mockDocsService.restoreRevision).toHaveBeenCalledWith('u1', 'd1', 'r1');
   });
 });

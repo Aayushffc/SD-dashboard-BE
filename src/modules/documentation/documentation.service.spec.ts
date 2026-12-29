@@ -15,6 +15,9 @@ describe('DocumentationService', () => {
       update: vi.fn(),
       delete: vi.fn(),
     },
+    documentRevision: {
+      findFirst: vi.fn(),
+    },
     platformModule: {
       findMany: vi.fn(),
     },
@@ -108,5 +111,49 @@ describe('DocumentationService', () => {
     mockPrisma.document.findUnique.mockResolvedValueOnce({ id: 'd1' });
     mockPrisma.document.delete.mockResolvedValue({ id: 'd1' });
     await expect(service.remove('d1')).resolves.toEqual({ deleted: true });
+  });
+
+  it('lists revisions and restores a previous version cleanly', async () => {
+    mockPrisma.document.findUnique.mockResolvedValueOnce({
+      id: 'd1',
+      title: 'Guide',
+      version: 2,
+      content: 'v2 text',
+      updatedAt: new Date(),
+      repositoryId: null,
+      filePath: null,
+      author: { id: 'u1', name: 'Admin' },
+      revisions: [
+        { id: 'r2', version: 2, content: 'v2 text', summary: 'Revision v2', createdAt: new Date(), editedBy: { id: 'u1', name: 'Admin' } },
+        { id: 'r1', version: 1, content: 'v1 text', summary: 'Initial version', createdAt: new Date(), editedBy: { id: 'u1', name: 'Admin' } },
+      ],
+    });
+
+    const listed = await service.listRevisions('d1');
+    expect(listed.currentVersion).toBe(2);
+    expect(listed.revisions).toHaveLength(2);
+
+    mockPrisma.document.findUnique.mockResolvedValueOnce({ id: 'd1', version: 2 });
+    mockPrisma.documentRevision.findFirst.mockResolvedValueOnce({ id: 'r1', version: 1, content: 'v1 text' });
+    mockPrisma.document.update.mockResolvedValueOnce({ id: 'd1', version: 3, content: 'v1 text' });
+
+    const restored = await service.restoreRevision('u1', 'd1', 'r1');
+    expect(restored.version).toBe(3);
+    expect(mockPrisma.document.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'd1' },
+        data: expect.objectContaining({
+          content: 'v1 text',
+          version: 3,
+          revisions: {
+            create: expect.objectContaining({
+              version: 3,
+              summary: 'Restored from v1',
+              editedById: 'u1',
+            }),
+          },
+        }),
+      }),
+    );
   });
 });

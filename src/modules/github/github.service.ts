@@ -1101,6 +1101,8 @@ export class GithubService {
         content,
         projectId: repo.projectId,
         authorId: userId,
+        repositoryId: repo.id,
+        branch: repo.defaultBranch,
       });
       importedTitles.push(title);
     }
@@ -1246,6 +1248,8 @@ export class GithubService {
     content: string;
     projectId: string;
     authorId: string;
+    repositoryId?: string;
+    branch?: string;
   }): Promise<string> {
     const cleanPath = params.filePath.replace(/^\/+/, '');
     const isRootReadme = cleanPath.toLowerCase() === 'readme.md';
@@ -1268,14 +1272,28 @@ export class GithubService {
     });
 
     if (existingDoc) {
+      const nextVersion = existingDoc.version + 1;
       await this.prisma.document.update({
         where: { id: existingDoc.id },
         data: {
           title,
           content: params.content,
+          importedContent: params.content,
           category,
-          version: existingDoc.version + 1,
+          version: nextVersion,
           projectId: params.projectId,
+          ...(params.repositoryId ? { repositoryId: params.repositoryId } : {}),
+          filePath: cleanPath,
+          ...(params.branch ? { branch: params.branch } : {}),
+          syncStatus: 'SYNCED',
+          revisions: {
+            create: {
+              version: nextVersion,
+              content: params.content,
+              summary: `Synced from ${params.fullName}:${cleanPath}`,
+              editedById: params.authorId,
+            },
+          },
         },
       });
     } else {
@@ -1285,8 +1303,21 @@ export class GithubService {
           slug: docSlug,
           category,
           content: params.content,
+          importedContent: params.content,
           projectId: params.projectId,
           authorId: params.authorId,
+          ...(params.repositoryId ? { repositoryId: params.repositoryId } : {}),
+          filePath: cleanPath,
+          ...(params.branch ? { branch: params.branch } : {}),
+          syncStatus: 'SYNCED',
+          revisions: {
+            create: {
+              version: 1,
+              content: params.content,
+              summary: `Imported from ${params.fullName}:${cleanPath}`,
+              editedById: params.authorId,
+            },
+          },
         },
       });
     }
@@ -1568,6 +1599,8 @@ export class GithubService {
           content: readmeContent,
           projectId: savedRepo.projectId,
           authorId: userId,
+          repositoryId: savedRepo.id,
+          branch: repoJson.default_branch,
         });
         docsImportedCount += 1;
       }
@@ -1579,6 +1612,8 @@ export class GithubService {
           content: doc.content,
           projectId: savedRepo.projectId,
           authorId: userId,
+          repositoryId: savedRepo.id,
+          branch: repoJson.default_branch,
         });
         docsImportedCount += 1;
       }
