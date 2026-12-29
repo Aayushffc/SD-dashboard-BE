@@ -10,48 +10,6 @@ datasource db {
 // Enums
 // ============================================================================
 
-enum Priority {
-  CRITICAL
-  HIGH
-  MEDIUM
-  LOW
-}
-
-enum RequirementType {
-  FUNCTIONAL
-  NON_FUNCTIONAL
-  TECHNICAL
-  SECURITY
-  INFRASTRUCTURE
-  INTEGRATION
-  UX_UI
-}
-
-enum RequirementStatus {
-  DRAFT
-  PROPOSED
-  APPROVED
-  IN_PROGRESS
-  COMPLETED
-  REJECTED
-}
-
-enum TaskHierarchyType {
-  EPIC
-  FEATURE
-  STORY
-  TASK
-  SUBTASK
-}
-
-enum TaskStatus {
-  BACKLOG
-  PLANNED
-  IN_PROGRESS
-  IN_REVIEW
-  COMPLETED
-}
-
 enum DocumentCategory {
   PRODUCT_OVERVIEW
   PLATFORM_ARCHITECTURE
@@ -65,40 +23,11 @@ enum DocumentCategory {
   DEPLOYMENT_DOCUMENTATION
 }
 
-enum StorageProvider {
-  DATABASE
-  S3
-}
-
 enum ProjectStatus {
   ACTIVE
   PLANNING
   MAINTENANCE
   ARCHIVED
-}
-
-enum WorkflowStatus {
-  DRAFT
-  ACTIVE
-  UNDER_REVIEW
-  ARCHIVED
-}
-
-enum IdeaStatus {
-  SUBMITTED
-  UNDER_DISCUSSION
-  APPROVED
-  REJECTED
-  PLANNED
-  IMPLEMENTED
-}
-
-enum DecisionStatus {
-  PROPOSED
-  UNDER_DISCUSSION
-  APPROVED
-  REJECTED
-  SUPERSEDED
 }
 
 enum ActivityAction {
@@ -357,12 +286,6 @@ enum QaTestType {
   CODE_QUALITY
 }
 
-enum QaAutomationStatus {
-  MANUAL
-  AUTOMATED
-  PLANNED
-}
-
 enum QaExecutionStatus {
   PENDING
   RUNNING
@@ -372,41 +295,12 @@ enum QaExecutionStatus {
   SKIPPED
 }
 
-enum QaExecutionMode {
-  MANUAL
-  AUTOMATED_CI
-}
-
-enum QaDefectSeverity {
-  CRITICAL
-  HIGH
-  MEDIUM
-  LOW
-}
-
-enum QaDefectStatus {
-  OPEN
-  IN_PROGRESS
-  RESOLVED
-  VERIFIED
-  WONT_FIX
-}
-
 enum DiscoveredTestModifier {
   NORMAL
   SKIPPED
   FOCUSED
   TODO
   DISABLED
-}
-
-enum QaAutomationMappingType {
-  PRIMARY
-  UNIT
-  INTEGRATION
-  API
-  E2E
-  REGRESSION
 }
 
 // ============================================================================
@@ -427,15 +321,8 @@ model User {
   updatedAt        DateTime  @updatedAt
 
   accounts          Account[]
-  sessions          Session[]
-  ownedRequirements Requirement[]      @relation("RequirementOwner")
-  assignedTasks     Task[]             @relation("TaskAssignee")
   authoredDocs      Document[]         @relation("DocumentAuthor")
   docRevisions      DocumentRevision[] @relation("RevisionEditor")
-  uploadedFiles     Attachment[]       @relation("AttachmentUploader")
-  ownedWorkflows    WorkflowProcess[]  @relation("WorkflowOwner")
-  submittedIdeas    Idea[]             @relation("IdeaAuthor")
-  ownedDecisions    Decision[]         @relation("DecisionOwner")
   ownedProjects     Project[]          @relation("ProjectOwner")
   activities        ActivityLog[]      @relation("ActivityActor")
   createdTemplates  ContentTemplate[]  @relation("TemplateCreator")
@@ -451,11 +338,8 @@ model User {
   releasePublications    ProjectReleasePublication[] @relation("ReleasePublisher")
   releaseTemplates       ReleaseTemplate[]           @relation("ReleaseTemplateCreator")
   releaseActivities      ReleaseActivityLog[]        @relation("ReleaseActivityActor")
-  qaTestSuites           QaTestSuite[]               @relation("QaSuiteCreator")
-  qaTestCases            QaTestCase[]                @relation("QaCaseCreator")
   qaTestRuns             QaTestRun[]                 @relation("QaRunTriggerer")
   qaTestResults          QaTestResult[]              @relation("QaResultExecutor")
-  qaDefects              QaDefect[]                  @relation("QaDefectReporter")
   roleAssignments        UserRoleAssignment[]
 }
 
@@ -479,79 +363,8 @@ model Account {
   @@id([provider, providerAccountId])
 }
 
-model Session {
-  sessionToken String   @unique
-  userId       String
-  expires      DateTime
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-}
-
-model VerificationToken {
-  identifier String
-  token      String
-  expires    DateTime
-
-  @@id([identifier, token])
-}
-
 // ============================================================================
-// Requirements & Tasks
-// ============================================================================
-
-model Requirement {
-  id                 String            @id @default(cuid())
-  code               String            @unique
-  title              String
-  description        String
-  type               RequirementType   @default(FUNCTIONAL)
-  status             RequirementStatus @default(PROPOSED)
-  priority           Priority          @default(MEDIUM)
-  acceptanceCriteria String?
-  dependenciesNote   String?
-  createdAt          DateTime          @default(now())
-  updatedAt          DateTime          @updatedAt
-
-  ownerId     String?
-  owner       User?           @relation("RequirementOwner", fields: [ownerId], references: [id], onDelete: SetNull)
-
-  tasks         Task[]
-  documents     Document[]
-  decisions     Decision[]
-  sourceIdea    Idea?
-
-}
-
-model Task {
-  id                  String            @id @default(cuid())
-  code                String            @unique
-  title               String
-  description         String?
-  implementationNotes String?
-  hierarchyType       TaskHierarchyType @default(TASK)
-  status              TaskStatus        @default(BACKLOG)
-  priority            Priority          @default(MEDIUM)
-  dueDate             DateTime?
-  dependenciesNote    String?
-  createdAt           DateTime          @default(now())
-  updatedAt           DateTime          @updatedAt
-
-  requirementId String?
-  requirement   Requirement?    @relation(fields: [requirementId], references: [id], onDelete: SetNull)
-  assigneeId    String?
-  assignee      User?           @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
-
-  parentTaskId String?
-  parentTask   Task?   @relation("TaskHierarchy", fields: [parentTaskId], references: [id], onDelete: SetNull)
-  subtasks     Task[]  @relation("TaskHierarchy")
-
-  @@index([status, priority])
-}
-
-// ============================================================================
-// Documentation, Revisions & Storage-Abstracted Attachments
+// Documentation & Revisions
 // ============================================================================
 
 model Document {
@@ -564,14 +377,12 @@ model Document {
   createdAt DateTime         @default(now())
   updatedAt DateTime         @updatedAt
 
-  projectId     String
-  project       Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  requirementId String?
-  requirement   Requirement?          @relation(fields: [requirementId], references: [id], onDelete: SetNull)
-  authorId      String?
-  author        User?                 @relation("DocumentAuthor", fields: [authorId], references: [id], onDelete: SetNull)
-  repositoryId  String?
-  repository    RepositoryConnection? @relation(fields: [repositoryId], references: [id], onDelete: SetNull)
+  projectId    String
+  project      Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  authorId     String?
+  author       User?                 @relation("DocumentAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+  repositoryId String?
+  repository   RepositoryConnection? @relation(fields: [repositoryId], references: [id], onDelete: SetNull)
 
   filePath        String?
   branch          String?
@@ -584,8 +395,7 @@ model Document {
   prBranch        String?
   prUpdatedAt     DateTime?
 
-  revisions   DocumentRevision[]
-  attachments Attachment[]
+  revisions DocumentRevision[]
 
   @@index([category])
   @@index([repositoryId, filePath])
@@ -602,80 +412,6 @@ model DocumentRevision {
   document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
   editedById String?
   editedBy   User?    @relation("RevisionEditor", fields: [editedById], references: [id], onDelete: SetNull)
-}
-
-model Attachment {
-  id              String          @id @default(cuid())
-  fileName        String
-  mimeType        String
-  sizeBytes       Int
-  storageProvider StorageProvider @default(DATABASE)
-  storageKey      String
-  contentBytes    Bytes?
-  createdAt       DateTime        @default(now())
-
-  documentId   String?
-  document     Document? @relation(fields: [documentId], references: [id], onDelete: Cascade)
-  uploadedById String?
-  uploadedBy   User?     @relation("AttachmentUploader", fields: [uploadedById], references: [id], onDelete: SetNull)
-}
-
-// ============================================================================
-// Workflows, Ideas & Architectural Decisions
-// ============================================================================
-
-model WorkflowProcess {
-  id                 String         @id @default(cuid())
-  title              String
-  description        String
-  steps              Json           @default("[]")
-  responsibleParties String?
-  status             WorkflowStatus @default(DRAFT)
-  documentation      String?
-  createdAt          DateTime       @default(now())
-  updatedAt          DateTime       @updatedAt
-
-  ownerId  String?
-  owner    User?           @relation("WorkflowOwner", fields: [ownerId], references: [id], onDelete: SetNull)
-}
-
-model Idea {
-  id          String     @id @default(cuid())
-  title       String
-  description String
-  benefits    String?
-  reasoning   String?
-  status      IdeaStatus @default(SUBMITTED)
-  priority    Priority   @default(MEDIUM)
-  createdAt   DateTime   @default(now())
-  updatedAt   DateTime   @updatedAt
-
-  authorId               String?
-  author                 User?           @relation("IdeaAuthor", fields: [authorId], references: [id], onDelete: SetNull)
-  convertedRequirementId String?         @unique
-  convertedRequirement   Requirement?    @relation(fields: [convertedRequirementId], references: [id], onDelete: SetNull)
-}
-
-model Decision {
-  id                     String         @id @default(cuid())
-  code                   String         @unique
-  title                  String
-  topic                  String
-  description            String
-  proposedSolution       String?
-  alternativesConsidered String?
-  reasoning              String?
-  finalDecision          String?
-  status                 DecisionStatus @default(PROPOSED)
-  decisionDate           DateTime       @default(now())
-  createdAt              DateTime       @default(now())
-  updatedAt              DateTime       @updatedAt
-
-  requirementId String?
-  requirement   Requirement?    @relation(fields: [requirementId], references: [id], onDelete: SetNull)
-  ownerId       String?
-  owner         User?           @relation("DecisionOwner", fields: [ownerId], references: [id], onDelete: SetNull)
-
 }
 
 // ============================================================================
@@ -748,10 +484,7 @@ model Project {
   repoIssues       RepoIssue[]
   repoCommits      RepoCommit[]
   repoTestProfiles RepoTestProfile[]
-  qaTestSuites        QaTestSuite[]
-  qaTestCases         QaTestCase[]
   qaTestRuns          QaTestRun[]
-  qaDefects           QaDefect[]
   discoveredTestCases DiscoveredTestCase[]
 }
 
@@ -803,10 +536,7 @@ model RepositoryConnection {
   commits          RepoCommit[]
   testProfile      RepoTestProfile?
   documents        Document[]
-  qaTestSuites        QaTestSuite[]
-  qaTestCases         QaTestCase[]
   qaTestRuns          QaTestRun[]
-  qaDefects           QaDefect[]
   discoveredTestCases DiscoveredTestCase[]
 
   @@index([projectId])
@@ -1125,8 +855,6 @@ model AzureWorkItem {
 
   projectId String
   project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
-
-  qaTestCases QaTestCase[]
 
   @@unique([projectId, externalId])
   @@index([projectId, state])
@@ -1605,92 +1333,13 @@ model UserRoleAssignment {
 }
 
 // ============================================================================
-// Testing & QA Management Module
+// Automated Testing & QA Module
 // ============================================================================
-
-model QaTestSuite {
-  id          String     @id @default(cuid())
-  code        String
-  name        String
-  description String?
-  suiteType   QaTestType @default(INTEGRATION)
-  createdAt   DateTime   @default(now())
-  updatedAt   DateTime   @updatedAt
-
-  projectId    String
-  project      Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  repositoryId String?
-  repository   RepositoryConnection? @relation(fields: [repositoryId], references: [id], onDelete: SetNull)
-  createdById  String?
-  createdBy    User?                 @relation("QaSuiteCreator", fields: [createdById], references: [id], onDelete: SetNull)
-
-  cases QaSuiteCase[]
-  runs  QaTestRun[]
-
-  @@unique([projectId, code])
-  @@index([projectId])
-}
-
-model QaTestCase {
-  id                String             @id @default(cuid())
-  code              String
-  title             String
-  description       String?
-  preconditions     String[]           @default([])
-  steps             Json               @default("[]")
-  expectedResult    String
-  testData          String?
-  priority          Priority           @default(MEDIUM)
-  severity          QaDefectSeverity   @default(MEDIUM)
-  testType          QaTestType         @default(MANUAL)
-  automationStatus  QaAutomationStatus @default(MANUAL)
-  framework         String?
-  automatedFilePath String?
-  versionTag        String?
-  branchName        String?
-  pullRequestNumber Int?
-  lastStatus        QaExecutionStatus  @default(PENDING)
-  lastRunAt         DateTime?
-  isAiGenerated     Boolean            @default(false)
-  createdAt         DateTime           @default(now())
-  updatedAt         DateTime           @updatedAt
-
-  projectId       String
-  project         Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  repositoryId    String?
-  repository      RepositoryConnection? @relation(fields: [repositoryId], references: [id], onDelete: SetNull)
-  azureWorkItemId String?
-  azureWorkItem   AzureWorkItem?        @relation(fields: [azureWorkItemId], references: [id], onDelete: SetNull)
-  createdById     String?
-  createdBy       User?                 @relation("QaCaseCreator", fields: [createdById], references: [id], onDelete: SetNull)
-
-  suites             QaSuiteCase[]
-  results            QaTestResult[]
-  defects            QaDefect[]
-  automationMappings QaTestAutomationMapping[]
-
-  @@unique([projectId, code])
-  @@index([projectId, lastStatus])
-  @@index([azureWorkItemId])
-}
-
-model QaSuiteCase {
-  id        String @id @default(cuid())
-  sortOrder Int    @default(0)
-
-  suiteId    String
-  suite      QaTestSuite @relation(fields: [suiteId], references: [id], onDelete: Cascade)
-  testCaseId String
-  testCase   QaTestCase  @relation(fields: [testCaseId], references: [id], onDelete: Cascade)
-
-  @@unique([suiteId, testCaseId])
-}
 
 model QaTestRun {
   id                     String            @id @default(cuid())
   name                   String
-  executionMode          QaExecutionMode   @default(MANUAL)
-  scopeType              String            @default("SUITE")
+  scopeType              String            @default("REGRESSION")
   scopeRef               String?
   status                 QaExecutionStatus @default(RUNNING)
   executionStatus        String?
@@ -1717,8 +1366,6 @@ model QaTestRun {
 
   projectId     String
   project       Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  suiteId       String?
-  suite         QaTestSuite?          @relation(fields: [suiteId], references: [id], onDelete: SetNull)
   repositoryId  String?
   repository    RepositoryConnection? @relation(fields: [repositoryId], references: [id], onDelete: SetNull)
   releaseId     String?
@@ -1727,7 +1374,6 @@ model QaTestRun {
   triggeredBy   User?                 @relation("QaRunTriggerer", fields: [triggeredById], references: [id], onDelete: SetNull)
 
   results QaTestResult[]
-  defects QaDefect[]
 
   @@index([projectId, startedAt(sort: Desc)])
   @@index([releaseId])
@@ -1735,71 +1381,32 @@ model QaTestRun {
 }
 
 model QaTestResult {
-  id                   String            @id @default(cuid())
-  testTitle            String?
-  testFilePath         String?
-  suiteName            String?
-  status               QaExecutionStatus @default(PENDING)
-  durationMs           Int?
-  notes                String?
-  errorMessage         String?
-  stackTrace           String?
-  failureClusterKey    String?
-  evidenceUrls         String[]          @default([])
-  aiFailureAnalysis    String?
-  suspectedFiles       String[]          @default([])
-  executedAt           DateTime          @default(now())
+  id                 String            @id @default(cuid())
+  testTitle          String?
+  testFilePath       String?
+  suiteName          String?
+  status             QaExecutionStatus @default(PENDING)
+  durationMs         Int?
+  notes              String?
+  errorMessage       String?
+  stackTrace         String?
+  failureClusterKey  String?
+  evidenceUrls       String[]          @default([])
+  aiFailureAnalysis  String?
+  suspectedFiles     String[]          @default([])
+  externalIssueUrl   String?
+  externalIssueLabel String?
+  executedAt         DateTime          @default(now())
 
-  runId        String
-  run          QaTestRun   @relation(fields: [runId], references: [id], onDelete: Cascade)
-  testCaseId           String?
-  testCase             QaTestCase?         @relation(fields: [testCaseId], references: [id], onDelete: SetNull)
+  runId                String
+  run                  QaTestRun           @relation(fields: [runId], references: [id], onDelete: Cascade)
   discoveredTestCaseId String?
   discoveredTestCase   DiscoveredTestCase? @relation(fields: [discoveredTestCaseId], references: [id], onDelete: SetNull)
   executedById         String?
   executedBy           User?               @relation("QaResultExecutor", fields: [executedById], references: [id], onDelete: SetNull)
 
-  defects QaDefect[]
-
   @@index([runId, status])
-  @@index([testCaseId])
   @@index([discoveredTestCaseId])
-}
-
-model QaDefect {
-  id                String           @id @default(cuid())
-  code              String
-  title             String
-  description       String
-  severity          QaDefectSeverity @default(MEDIUM)
-  status            QaDefectStatus   @default(OPEN)
-  reproductionSteps String?
-  stackTrace        String?
-  aiRootCause       String?
-  suspectedCommits  String[]         @default([])
-  azureWorkItemId   Int?
-  azureWorkItemUrl  String?
-  githubIssueNumber Int?
-  githubIssueUrl    String?
-  createdAt         DateTime         @default(now())
-  updatedAt         DateTime         @updatedAt
-
-  projectId    String
-  project      Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  testCaseId   String?
-  testCase     QaTestCase?           @relation(fields: [testCaseId], references: [id], onDelete: SetNull)
-  runId        String?
-  run          QaTestRun?            @relation(fields: [runId], references: [id], onDelete: SetNull)
-  resultId     String?
-  result       QaTestResult?         @relation(fields: [resultId], references: [id], onDelete: SetNull)
-  repositoryId String?
-  repository   RepositoryConnection? @relation(fields: [repositoryId], references: [id], onDelete: SetNull)
-  reportedById String?
-  reportedBy   User?                 @relation("QaDefectReporter", fields: [reportedById], references: [id], onDelete: SetNull)
-
-  @@unique([projectId, code])
-  @@index([projectId, status])
-  @@index([severity])
 }
 
 model DiscoveredTestCase {
@@ -1828,7 +1435,6 @@ model DiscoveredTestCase {
   repository   RepositoryConnection @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
 
   versions    DiscoveredTestCaseVersion[]
-  qaMappings  QaTestAutomationMapping[]
   testResults QaTestResult[]
 
   @@unique([repositoryId, externalKey])
@@ -1861,21 +1467,4 @@ model DiscoveredTestCaseVersion {
   @@unique([discoveredTestCaseId, branch, commitSha])
   @@index([repositoryId, branch, isLatestOnBranch, isDeletedInBranch])
   @@index([discoveredTestCaseId, branch, discoveredAt(sort: Desc)])
-}
-
-model QaTestAutomationMapping {
-  id          String                  @id @default(cuid())
-  mappingType QaAutomationMappingType @default(PRIMARY)
-  isActive    Boolean                 @default(true)
-  createdAt   DateTime                @default(now())
-  updatedAt   DateTime                @updatedAt
-
-  qaTestCaseId         String
-  qaTestCase           QaTestCase         @relation(fields: [qaTestCaseId], references: [id], onDelete: Cascade)
-  discoveredTestCaseId String
-  discoveredTestCase   DiscoveredTestCase @relation(fields: [discoveredTestCaseId], references: [id], onDelete: Cascade)
-
-  @@unique([qaTestCaseId, discoveredTestCaseId])
-  @@index([qaTestCaseId])
-  @@index([discoveredTestCaseId])
 }

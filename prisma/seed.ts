@@ -49,19 +49,16 @@ async function main() {
   const permissionsSeed = [
     { key: "workspace:read", module: "workspace", description: "View the workspace and its content." },
     { key: "module:write", module: "projects", description: "Create, update, and delete projects and project integrations." },
-    { key: "requirement:write", module: "requirements", description: "Create and edit requirements." },
-    { key: "task:write", module: "tasks", description: "Create and edit tasks." },
-    { key: "decision:write", module: "decisions", description: "Record and edit decisions." },
     { key: "documentation:write", module: "documentation", description: "Create and edit documentation." },
     { key: "team:manage", module: "users", description: "Manage users and role assignments." },
-    { key: "settings:manage", module: "settings", description: "Manage workspace settings and RBAC." },
+    { key: "settings:manage", module: "settings", description: "Manage workspace settings, RBAC, and activity logs." },
     { key: "scheduler:write", module: "scheduler", description: "Create and edit schedules, templates, destinations, and automation rules." },
     { key: "scheduler:approve", module: "scheduler", description: "Approve, delete, or cancel scheduled deliveries." },
     { key: "release:write", module: "releases", description: "Create and edit releases, changes, notes, and templates." },
     { key: "release:approve", module: "releases", description: "Approve, publish, and delete releases." },
     { key: "integration:write", module: "integrations", description: "Connect and manage GitHub, Azure DevOps, and AI integrations." },
-    { key: "qa:write", module: "qa", description: "Create and edit QA test suites, test cases, test runs, and defects." },
-    { key: "qa:approve", module: "qa", description: "Approve QA quality gates, verify defects, and delete QA records." },
+    { key: "qa:write", module: "qa", description: "Trigger CI test runs, detect tests, verify repo profiles, and analyze test gaps." },
+    { key: "qa:approve", module: "qa", description: "Approve or reject automated QA quality gates for releases." },
   ];
 
   const permissionMap: Record<string, string> = {};
@@ -75,24 +72,31 @@ async function main() {
   }
 
   await prisma.permission.deleteMany({
-    where: { key: { in: ["module:delete", "roadmap:write"] } },
+    where: {
+      key: {
+        in: [
+          "module:delete",
+          "roadmap:write",
+          "requirement:write",
+          "task:write",
+          "decision:write",
+        ],
+      },
+    },
   });
 
   const systemRolesSeed = [
     {
       name: "Admin",
-      description: "Full platform access including user and role management.",
+      description: "Full platform access including user, settings, and activity log management.",
       permissions: Object.keys(permissionMap),
     },
     {
       name: "Project Manager",
-      description: "Manage projects, requirements, tasks, decisions, and documentation.",
+      description: "Manage projects, releases, automated QA, delivery schedules, and documentation.",
       permissions: [
         "workspace:read",
         "module:write",
-        "requirement:write",
-        "task:write",
-        "decision:write",
         "documentation:write",
         "scheduler:write",
         "scheduler:approve",
@@ -105,13 +109,10 @@ async function main() {
     },
     {
       name: "Team Member",
-      description: "Contribute to projects, requirements, tasks, decisions, and documentation.",
+      description: "Contribute to projects, repositories, CI testing, releases, and documentation.",
       permissions: [
         "workspace:read",
         "module:write",
-        "requirement:write",
-        "task:write",
-        "decision:write",
         "documentation:write",
         "scheduler:write",
         "release:write",
@@ -209,10 +210,8 @@ async function main() {
     });
   }
   const admin = seededUsers.Admin;
-  const pm = seededUsers["Project Manager"];
-  const engineer = seededUsers["Team Member"];
 
-  // 6. Seed Requirements
+  // 6. Seed Initial Operational Project (Engineering Operations Platform)
   const requirementsSeed = [
     {
       code: "REQ-001",

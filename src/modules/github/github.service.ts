@@ -443,7 +443,15 @@ export class GithubService {
     return `GitHub API error (${res.status}) during ${context}${ghMessage ? `: ${ghMessage}` : '.'}`;
   }
 
+  private readonly orgCache = new Map<string, { orgs: string[]; expiresAt: number }>();
+
   private async fetchTokenOrganizations(token: string): Promise<string[]> {
+    const now = Date.now();
+    const cached = this.orgCache.get(token);
+    if (cached && cached.expiresAt > now) {
+      return cached.orgs;
+    }
+
     try {
       const res = await fetch('https://api.github.com/user/orgs?per_page=50', {
         headers: {
@@ -454,13 +462,23 @@ export class GithubService {
       });
       if (!res.ok) return [];
       const orgs = (await res.json()) as Array<{ login?: string }>;
-      return orgs
+      const list = orgs
         .map((o) => o.login)
         .filter((v): v is string => Boolean(v))
         .sort((a, b) => a.localeCompare(b));
+      this.orgCache.set(token, { orgs: list, expiresAt: now + 60_000 });
+      return list;
     } catch {
       return [];
     }
+  }
+
+  async getOAuthSummary(userId: string) {
+    const oauthStatus = await this.getOAuthStatus(userId);
+    return {
+      oauthStatus,
+      hasEnvToken: Boolean(this.configService.get<string>('integrations.githubToken')),
+    };
   }
 
   async getOAuthStatus(userId: string) {
@@ -705,6 +723,7 @@ export class GithubService {
       },
     });
 
+    this.orgCache.delete(trimmed);
     return { saved: true, githubUsername: ghUser.login };
   }
 
@@ -733,6 +752,7 @@ export class GithubService {
     if (deleted.count === 0) {
       throw new NotFoundException('Connected GitHub account not found.');
     }
+    this.orgCache.clear();
     return { removed: true };
   }
 

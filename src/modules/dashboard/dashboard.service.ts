@@ -13,6 +13,7 @@ export class DashboardService {
       workItemCount,
       docCount,
       recentProjectReleases,
+      recentActivity,
     ] = await Promise.all([
       this.prisma.project.findMany({
         take: 6,
@@ -52,6 +53,13 @@ export class DashboardService {
           project: { select: { code: true, name: true } },
         },
       }),
+      this.prisma.activityLog.findMany({
+        take: 8,
+        orderBy: { createdAt: 'desc' },
+        include: {
+          actor: { select: { id: true, name: true } },
+        },
+      }),
     ]);
 
     return {
@@ -66,6 +74,7 @@ export class DashboardService {
       projects,
       workflowRuns,
       recentProjectReleases,
+      recentActivity,
     };
   }
 }

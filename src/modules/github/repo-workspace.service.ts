@@ -64,8 +64,6 @@ export class RepoWorkspaceService {
       depEdges,
       hubDocuments,
       projectRepositories,
-      qaCases,
-      qaSuites,
       discoveredVersions,
     ] = await Promise.all([
       this.githubService.getRepoDetails(userId, repositoryId).catch(() => null),
@@ -126,40 +124,6 @@ export class RepoWorkspaceService {
           language: true,
         },
       }),
-      this.prisma.qaTestCase.findMany({
-        where: {
-          projectId: intelligence.repository.projectId,
-          OR: [{ repositoryId }, { repositoryId: null }],
-        },
-        select: {
-          id: true,
-          code: true,
-          title: true,
-          testType: true,
-          automationStatus: true,
-          automatedFilePath: true,
-          lastStatus: true,
-          lastRunAt: true,
-          priority: true,
-        },
-        orderBy: { updatedAt: 'desc' },
-        take: 50,
-      }),
-      this.prisma.qaTestSuite.findMany({
-        where: {
-          projectId: intelligence.repository.projectId,
-          OR: [{ repositoryId }, { repositoryId: null }],
-        },
-        select: {
-          id: true,
-          code: true,
-          name: true,
-          suiteType: true,
-          _count: { select: { cases: true, runs: true } },
-        },
-        orderBy: { updatedAt: 'desc' },
-        take: 20,
-      }),
       this.prisma.discoveredTestCaseVersion.findMany({
         where: {
           repositoryId,
@@ -173,12 +137,13 @@ export class RepoWorkspaceService {
               externalKey: true,
               frameworkConfidence: true,
               isParameterized: true,
-              qaMappings: {
-                where: { isActive: true },
+              testResults: {
+                orderBy: { executedAt: 'desc' },
+                take: 1,
                 select: {
-                  id: true,
-                  mappingType: true,
-                  qaTestCase: { select: { id: true, code: true, title: true } },
+                  status: true,
+                  durationMs: true,
+                  executedAt: true,
                 },
               },
             },
@@ -273,17 +238,6 @@ export class RepoWorkspaceService {
         ).length,
         workflowsCount: repoDetails?.workflows.length ?? 0,
       },
-      qaSummary: {
-        totalCases: qaCases.length,
-        passedCases: qaCases.filter((c) => c.lastStatus === 'PASSED').length,
-        failedCases: qaCases.filter((c) => c.lastStatus === 'FAILED').length,
-        pendingCases: qaCases.filter((c) => c.lastStatus === 'PENDING').length,
-        automatedCases: qaCases.filter(
-          (c) => c.automationStatus === 'AUTOMATED',
-        ).length,
-        cases: qaCases,
-        suites: qaSuites,
-      },
       discoveredTests: discoveredVersions.map((v) => ({
         id: v.discoveredTestCase.id,
         versionId: v.id,
@@ -302,7 +256,7 @@ export class RepoWorkspaceService {
         branch: v.branch,
         commitSha: v.commitSha,
         discoveredAt: v.discoveredAt,
-        qaMappings: v.discoveredTestCase.qaMappings,
+        latestResult: v.discoveredTestCase.testResults[0] ?? null,
       })),
       files: intelligence.files,
       symbols: intelligence.symbols,

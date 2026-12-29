@@ -12,24 +12,18 @@ describe('QaService', () => {
 
   const mockPrisma = {
     project: { findUnique: vi.fn(), findMany: vi.fn() },
-    platformModule: { findUnique: vi.fn(), findMany: vi.fn() },
     azureWorkItem: { findUnique: vi.fn(), findMany: vi.fn() },
     repositoryConnection: { findUnique: vi.fn() },
     repoTestProfile: { findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn() },
     repoIndexedFile: { findMany: vi.fn() },
     repoCommit: { findMany: vi.fn() },
     gitHubPullRequest: { findUnique: vi.fn() },
-    gitHubWorkflowRun: { findFirst: vi.fn() },
-    qaTestSuite: { count: vi.fn(), create: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn(), delete: vi.fn() },
-    qaSuiteCase: { deleteMany: vi.fn(), createMany: vi.fn() },
-    qaTestCase: { count: vi.fn(), create: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn(), delete: vi.fn() },
+    gitHubWorkflowRun: { findFirst: vi.fn(), findMany: vi.fn() },
     qaTestRun: { create: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn() },
-    qaTestResult: { deleteMany: vi.fn(), createMany: vi.fn() },
-    qaDefect: { count: vi.fn(), create: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn() },
+    qaTestResult: { deleteMany: vi.fn(), createMany: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
     projectRelease: { findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn() },
-    discoveredTestCase: { findUnique: vi.fn(), findMany: vi.fn() },
+    discoveredTestCase: { findUnique: vi.fn(), findMany: vi.fn(), count: vi.fn() },
     discoveredTestCaseVersion: { findMany: vi.fn() },
-    qaTestAutomationMapping: { findUnique: vi.fn(), upsert: vi.fn(), delete: vi.fn() },
   };
 
   const mockConfigService = {
@@ -74,76 +68,52 @@ describe('QaService', () => {
     ).rejects.toThrow(NotFoundException);
   });
 
-  it('generates fallback AI test cases when Groq key is unset', async () => {
+  it('generates fallback automated test gap suggestions when Groq key is unset', async () => {
     mockPrisma.project.findUnique.mockResolvedValue({
       id: 'p1',
       code: 'ENG',
       name: 'EngOps',
       description: null,
-      techStack: 'NestJS',
+      techStack: ['NestJS'],
     });
     mockPrisma.repoIndexedFile.findMany.mockResolvedValue([{ path: 'src/auth.spec.ts' }]);
-    mockPrisma.qaTestCase.count.mockResolvedValue(0);
-    mockPrisma.qaTestCase.create.mockImplementation(async ({ data }: { data: { code: string; title: string } }) => ({
-      id: data.code,
-      ...data,
-    }));
+    mockPrisma.discoveredTestCase.count.mockResolvedValue(4);
 
-    const result = await service.generateAiTestPlan('u1', {
+    const result = await service.generateAiTestPlan({
       projectId: 'p1',
       prompt: 'Auth login flow',
     });
 
-    expect(result.createdCount).toBe(2);
-    expect(mockPrisma.qaTestCase.create).toHaveBeenCalledTimes(2);
+    expect(result.suggestions.length).toBe(2);
+    expect(result.suggestions[0].codeSnippet).toContain('describe(');
+    expect(result.discoveredCount).toBe(4);
   });
 
-  it('records manual QA runs, updates test case lastStatus, and adds failure diagnosis', async () => {
-    mockPrisma.repoCommit.findMany.mockResolvedValue([]);
-    mockPrisma.qaTestRun.create.mockResolvedValue({
-      id: 'run1',
-      status: 'FAILED',
-      passedCount: 1,
-      failedCount: 1,
-    });
-    mockPrisma.qaTestCase.updateMany.mockResolvedValue({ count: 1 });
-
-    const run = await service.recordManualRun('u1', {
-      projectId: 'p1',
-      scopeType: 'SUITE',
-      results: [
-        { testCaseId: 'tc1', status: 'PASSED', evidenceUrls: [] },
-        {
-          testCaseId: 'tc2',
-          status: 'FAILED',
-          errorMessage: 'Expected 200 got 403 at src/auth/auth.controller.ts',
-          evidenceUrls: [],
-        },
-      ],
-    });
-
-    expect(run.status).toBe('FAILED');
-    expect(mockPrisma.qaTestRun.create).toHaveBeenCalled();
-    expect(mockPrisma.qaTestCase.updateMany).toHaveBeenCalledTimes(2);
-  });
-
-  it('rejects pushing defect to Azure DevOps when no Azure board is connected', async () => {
-    mockPrisma.qaDefect.findUnique.mockResolvedValue({
-      id: 'def1',
-      code: 'DEF-001',
-      title: 'Broken auth',
-      description: 'Returns 500',
-      severity: 'HIGH',
-      project: { id: 'p1', azureConnection: null, repositories: [] },
-      repository: null,
+  it('rejects creating an Azure DevOps bug from a failed result when no Azure board is connected', async () => {
+    mockPrisma.qaTestResult.findUnique.mockResolvedValue({
+      id: 'res1',
+      testTitle: 'logs in cleanly',
+      testFilePath: 'src/auth.spec.ts',
+      errorMessage: 'Expected 200 got 500',
+      aiFailureAnalysis: 'Null token config',
+      suspectedFiles: ['src/auth.service.ts'],
+      stackTrace: null,
+      run: {
+        id: 'run1',
+        name: 'CI #1',
+        branch: 'main',
+        githubRunUrl: 'https://github.com/org/app/actions/runs/1',
+        project: { id: 'p1', azureConnection: null, repositories: [] },
+        repository: null,
+      },
     });
 
     await expect(
-      service.pushDefectToTracker('u1', 'def1', { target: 'AZURE_DEVOPS' }),
+      service.createTrackerIssueFromResult('u1', 'res1', { target: 'AZURE_DEVOPS' }),
     ).rejects.toThrow(BadRequestException);
   });
 
-  it('lists branch-aware discovered tests and promotes without duplicating existing mappings', async () => {
+  it('lists branch-aware discovered tests with latest CI execution status', async () => {
     mockPrisma.discoveredTestCaseVersion.findMany.mockResolvedValueOnce([
       {
         id: 'ver1',
@@ -167,7 +137,7 @@ describe('QaService', () => {
           frameworkConfidence: 'EXPLICIT',
           isParameterized: false,
           repository: { id: 'r1', fullName: 'org/repo', defaultBranch: 'main' },
-          qaMappings: [],
+          testResults: [{ status: 'PASSED', durationMs: 14, executedAt: new Date() }],
         },
       },
     ]);
@@ -175,36 +145,7 @@ describe('QaService', () => {
     const listed = await service.listDiscoveredTests({ projectId: 'p1', branch: 'main' });
     expect(listed.tests).toHaveLength(1);
     expect(listed.tests[0].suitePath).toEqual(['AuthService', 'validateUser']);
-
-    mockPrisma.discoveredTestCase.findMany.mockResolvedValueOnce([
-      {
-        id: 'dt1',
-        projectId: 'p1',
-        repositoryId: 'r1',
-        currentTitle: 'should validate user',
-        currentFilePath: 'src/auth.spec.ts',
-        currentSuitePath: ['AuthService', 'validateUser'],
-        currentLineNumber: 12,
-        framework: 'Vitest',
-        testCategory: 'UNIT',
-        lastSeenBranch: 'main',
-        qaMappings: [],
-      },
-    ]);
-    mockPrisma.qaTestCase.findFirst.mockResolvedValueOnce(null);
-    mockPrisma.qaTestCase.count.mockResolvedValueOnce(0);
-    mockPrisma.qaTestCase.create.mockResolvedValueOnce({
-      id: 'tc-new',
-      code: 'TC-001',
-      title: 'should validate user',
-    });
-    mockPrisma.qaTestAutomationMapping.upsert.mockResolvedValueOnce({ id: 'map1' });
-
-    const promoted = await service.promoteDiscoveredTests('u1', {
-      discoveredTestIds: ['dt1'],
-    });
-    expect(promoted.createdCount).toBe(1);
-    expect(mockPrisma.qaTestAutomationMapping.upsert).toHaveBeenCalledTimes(1);
+    expect(listed.tests[0].latestResult?.status).toBe('PASSED');
   });
 
   it('ingests GitHub workflow jobs and returns structured run status', async () => {

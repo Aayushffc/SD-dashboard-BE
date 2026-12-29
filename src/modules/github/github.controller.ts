@@ -57,6 +57,12 @@ export class GithubController {
   }
 
   @RequirePermission('workspace:read')
+  @Get('oauth/status')
+  getOAuthSummary(@CurrentUser() user: RequestUser) {
+    return this.githubService.getOAuthSummary(user.id);
+  }
+
+  @RequirePermission('workspace:read')
   @Get('oauth/url')
   getOAuthUrl(
     @CurrentUser() user: RequestUser,

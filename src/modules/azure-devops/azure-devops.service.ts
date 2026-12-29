@@ -308,7 +308,15 @@ export class AzureDevopsService {
     return JSON.parse(raw) as T;
   }
 
+  private readonly orgCache = new Map<string, { orgs: string[]; expiresAt: number }>();
+
   private async fetchAzureOrganizations(bearerToken: string): Promise<string[]> {
+    const now = Date.now();
+    const cached = this.orgCache.get(bearerToken);
+    if (cached && cached.expiresAt > now) {
+      return cached.orgs;
+    }
+
     try {
       const profileRes = await fetch(
         'https://app.vssps.visualstudio.com/_apis/profile/profiles/me?api-version=7.1',
@@ -332,13 +340,27 @@ export class AzureDevopsService {
       const accountsJson = (await accountsRes.json()) as {
         value?: Array<{ accountName?: string }>;
       };
-      return (accountsJson.value ?? [])
+      const list = (accountsJson.value ?? [])
         .map((a) => a.accountName)
         .filter((v): v is string => Boolean(v))
         .sort((a, b) => a.localeCompare(b));
+      this.orgCache.set(bearerToken, { orgs: list, expiresAt: now + 60_000 });
+      return list;
     } catch {
       return [];
     }
+  }
+
+  async getOAuthSummary(userId: string) {
+    const oauthStatus = await this.getOAuthStatus(userId);
+    return {
+      oauthStatus,
+      hasEnvPat: Boolean(this.configService.get<string>('integrations.azureDevOpsPat')),
+      defaultOrganization:
+        this.configService.get<string>('integrations.azureDevOpsOrg')?.trim() ||
+        oauthStatus.organizations[0] ||
+        '',
+    };
   }
 
   async getOAuthStatus(userId: string) {
@@ -564,6 +586,7 @@ export class AzureDevopsService {
       },
     });
 
+    this.orgCache.clear();
     return `${baseRedirect}${sep}azure=connected`;
   }
 
@@ -582,6 +605,7 @@ export class AzureDevopsService {
       },
     });
 
+    this.orgCache.clear();
     return { removed: true };
   }
 

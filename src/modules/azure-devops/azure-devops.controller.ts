@@ -33,6 +33,12 @@ export class AzureDevopsController {
   }
 
   @RequirePermission('workspace:read')
+  @Get('oauth/status')
+  getOAuthSummary(@CurrentUser() user: RequestUser) {
+    return this.azureService.getOAuthSummary(user.id);
+  }
+
+  @RequirePermission('workspace:read')
   @Get('oauth/url')
   getOAuthUrl(
     @CurrentUser() user: RequestUser,
