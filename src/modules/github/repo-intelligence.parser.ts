@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import ts from 'typescript';
+import { isTestRepoPath } from './repo-test-discovery.parser.js';
 import type {
   CodeSymbolKind,
   EmbeddingChunkType,
@@ -165,10 +166,7 @@ export function classifyRepoFile(filePath: string): RepoFileType {
   if (ext === 'prisma' || normalized.endsWith('/schema.sql') || normalized.includes('/migrations/')) {
     return 'SCHEMA';
   }
-  if (
-    /\.(spec|test)\.[a-z0-9]+$/i.test(base) ||
-    /(^|\/)(__tests__|tests?|e2e)\//i.test(normalized)
-  ) {
+  if (isTestRepoPath(filePath)) {
     return 'TEST';
   }
   if (ext === 'md' || ext === 'mdx' || normalized.startsWith('docs/')) {

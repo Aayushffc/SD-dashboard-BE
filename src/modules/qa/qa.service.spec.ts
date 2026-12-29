@@ -14,6 +14,7 @@ describe('QaService', () => {
     project: { findUnique: vi.fn(), findMany: vi.fn() },
     platformModule: { findUnique: vi.fn(), findMany: vi.fn() },
     azureWorkItem: { findUnique: vi.fn(), findMany: vi.fn() },
+    repositoryConnection: { findUnique: vi.fn() },
     repoTestProfile: { findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn() },
     repoIndexedFile: { findMany: vi.fn() },
     repoCommit: { findMany: vi.fn() },
@@ -21,10 +22,14 @@ describe('QaService', () => {
     gitHubWorkflowRun: { findFirst: vi.fn() },
     qaTestSuite: { count: vi.fn(), create: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn(), delete: vi.fn() },
     qaSuiteCase: { deleteMany: vi.fn(), createMany: vi.fn() },
-    qaTestCase: { count: vi.fn(), create: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn(), delete: vi.fn() },
-    qaTestRun: { create: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn() },
+    qaTestCase: { count: vi.fn(), create: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn(), delete: vi.fn() },
+    qaTestRun: { create: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn() },
+    qaTestResult: { deleteMany: vi.fn(), createMany: vi.fn() },
     qaDefect: { count: vi.fn(), create: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn() },
     projectRelease: { findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn() },
+    discoveredTestCase: { findUnique: vi.fn(), findMany: vi.fn() },
+    discoveredTestCaseVersion: { findMany: vi.fn() },
+    qaTestAutomationMapping: { findUnique: vi.fn(), upsert: vi.fn(), delete: vi.fn() },
   };
 
   const mockConfigService = {
@@ -136,5 +141,133 @@ describe('QaService', () => {
     await expect(
       service.pushDefectToTracker('u1', 'def1', { target: 'AZURE_DEVOPS' }),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it('lists branch-aware discovered tests and promotes without duplicating existing mappings', async () => {
+    mockPrisma.discoveredTestCaseVersion.findMany.mockResolvedValueOnce([
+      {
+        id: 'ver1',
+        title: 'should validate user',
+        suitePath: ['AuthService', 'validateUser'],
+        fullTitle: 'AuthService > validateUser > should validate user',
+        filePath: 'src/auth.spec.ts',
+        lineNumber: 12,
+        endLine: 18,
+        framework: 'Vitest',
+        testCategory: 'UNIT',
+        modifier: 'NORMAL',
+        branch: 'main',
+        commitSha: 'abc1234',
+        discoveredAt: new Date(),
+        discoveredTestCase: {
+          id: 'dt1',
+          externalKey: 'key1',
+          projectId: 'p1',
+          repositoryId: 'r1',
+          frameworkConfidence: 'EXPLICIT',
+          isParameterized: false,
+          repository: { id: 'r1', fullName: 'org/repo', defaultBranch: 'main' },
+          qaMappings: [],
+        },
+      },
+    ]);
+
+    const listed = await service.listDiscoveredTests({ projectId: 'p1', branch: 'main' });
+    expect(listed.tests).toHaveLength(1);
+    expect(listed.tests[0].suitePath).toEqual(['AuthService', 'validateUser']);
+
+    mockPrisma.discoveredTestCase.findMany.mockResolvedValueOnce([
+      {
+        id: 'dt1',
+        projectId: 'p1',
+        repositoryId: 'r1',
+        currentTitle: 'should validate user',
+        currentFilePath: 'src/auth.spec.ts',
+        currentSuitePath: ['AuthService', 'validateUser'],
+        currentLineNumber: 12,
+        framework: 'Vitest',
+        testCategory: 'UNIT',
+        lastSeenBranch: 'main',
+        qaMappings: [],
+      },
+    ]);
+    mockPrisma.qaTestCase.findFirst.mockResolvedValueOnce(null);
+    mockPrisma.qaTestCase.count.mockResolvedValueOnce(0);
+    mockPrisma.qaTestCase.create.mockResolvedValueOnce({
+      id: 'tc-new',
+      code: 'TC-001',
+      title: 'should validate user',
+    });
+    mockPrisma.qaTestAutomationMapping.upsert.mockResolvedValueOnce({ id: 'map1' });
+
+    const promoted = await service.promoteDiscoveredTests('u1', {
+      discoveredTestIds: ['dt1'],
+    });
+    expect(promoted.createdCount).toBe(1);
+    expect(mockPrisma.qaTestAutomationMapping.upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it('ingests GitHub workflow jobs and returns structured run status', async () => {
+    mockPrisma.repositoryConnection.findUnique.mockResolvedValueOnce({
+      id: 'r1',
+      owner: 'org',
+      repo: 'app',
+      fullName: 'org/app',
+      defaultBranch: 'main',
+      projectId: 'p1',
+    });
+    mockPrisma.gitHubWorkflowRun.findFirst.mockResolvedValueOnce({
+      githubRunId: '99',
+      name: 'CI Unit Tests',
+      branch: 'main',
+      commitSha: 'deadbeef',
+      status: 'completed',
+      conclusion: 'success',
+      htmlUrl: 'https://github.com/org/app/actions/runs/99',
+      runNumber: 12,
+    });
+    mockGithubService.fetchGitHubApi
+      .mockResolvedValueOnce({ response: { ok: false } })
+      .mockResolvedValueOnce({
+        response: {
+          ok: true,
+          json: async () => ({
+            jobs: [
+              {
+                id: 101,
+                name: 'unit-tests',
+                status: 'completed',
+                conclusion: 'success',
+                started_at: '2026-12-29T10:00:00Z',
+                completed_at: '2026-12-29T10:00:15Z',
+                html_url: 'https://github.com/org/app/actions/runs/99/job/101',
+                steps: [{ number: 1, name: 'Run Vitest', status: 'completed', conclusion: 'success' }],
+              },
+            ],
+          }),
+        },
+      })
+      .mockResolvedValueOnce({
+        response: { ok: true, json: async () => ({ artifacts: [] }) },
+      })
+      .mockResolvedValueOnce({
+        response: {
+          ok: true,
+          text: async () => 'Test Files  5 passed (5)',
+        },
+      });
+    mockPrisma.qaTestRun.findFirst.mockResolvedValueOnce(null);
+    mockPrisma.qaTestRun.create.mockResolvedValueOnce({ id: 'qarun1' });
+    mockPrisma.qaTestRun.findUnique.mockResolvedValueOnce({
+      id: 'qarun1',
+      status: 'PASSED',
+      executionStatus: 'completed',
+      reportProcessingStatus: 'NO_ARTIFACTS',
+      results: [],
+    });
+
+    const ingested = await service.ingestGithubWorkflowRun('u1', 'r1', '99');
+    expect(ingested?.status).toBe('PASSED');
+    expect(mockPrisma.qaTestRun.create).toHaveBeenCalled();
   });
 });

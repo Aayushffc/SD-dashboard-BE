@@ -66,6 +66,7 @@ export class RepoWorkspaceService {
       projectRepositories,
       qaCases,
       qaSuites,
+      discoveredVersions,
     ] = await Promise.all([
       this.githubService.getRepoDetails(userId, repositoryId).catch(() => null),
       this.prisma.repoCommit.findMany({
@@ -159,6 +160,33 @@ export class RepoWorkspaceService {
         orderBy: { updatedAt: 'desc' },
         take: 20,
       }),
+      this.prisma.discoveredTestCaseVersion.findMany({
+        where: {
+          repositoryId,
+          isLatestOnBranch: true,
+          isDeletedInBranch: false,
+        },
+        include: {
+          discoveredTestCase: {
+            select: {
+              id: true,
+              externalKey: true,
+              frameworkConfidence: true,
+              isParameterized: true,
+              qaMappings: {
+                where: { isActive: true },
+                select: {
+                  id: true,
+                  mappingType: true,
+                  qaTestCase: { select: { id: true, code: true, title: true } },
+                },
+              },
+            },
+          },
+        },
+        orderBy: [{ filePath: 'asc' }, { lineNumber: 'asc' }],
+        take: 400,
+      }),
     ]);
 
     // Reconcile any PR_OPEN documents whose GitHub PR was merged/closed
@@ -245,6 +273,26 @@ export class RepoWorkspaceService {
         cases: qaCases,
         suites: qaSuites,
       },
+      discoveredTests: discoveredVersions.map((v) => ({
+        id: v.discoveredTestCase.id,
+        versionId: v.id,
+        externalKey: v.discoveredTestCase.externalKey,
+        title: v.title,
+        suitePath: v.suitePath,
+        fullTitle: v.fullTitle,
+        filePath: v.filePath,
+        lineNumber: v.lineNumber,
+        endLine: v.endLine,
+        framework: v.framework,
+        frameworkConfidence: v.discoveredTestCase.frameworkConfidence,
+        testCategory: v.testCategory,
+        modifier: v.modifier,
+        isParameterized: v.discoveredTestCase.isParameterized,
+        branch: v.branch,
+        commitSha: v.commitSha,
+        discoveredAt: v.discoveredAt,
+        qaMappings: v.discoveredTestCase.qaMappings,
+      })),
       files: intelligence.files,
       symbols: intelligence.symbols,
       testMappings: intelligence.testMappings,

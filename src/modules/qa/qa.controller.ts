@@ -23,6 +23,10 @@ import {
   createQaSuiteSchema,
   type CreateQaTestCaseDto,
   createQaTestCaseSchema,
+  type LinkDiscoveredTestDto,
+  linkDiscoveredTestSchema,
+  type PromoteDiscoveredTestsDto,
+  promoteDiscoveredTestsSchema,
   type PushDefectDto,
   pushDefectSchema,
   type QaSignOffDto,
@@ -50,6 +54,49 @@ export class QaController {
     return this.qaService.getWorkspace({
       projectId: projectId || undefined,
     });
+  }
+
+  @RequirePermission('workspace:read')
+  @Get('discovered-tests')
+  listDiscoveredTests(
+    @Query('projectId') projectId?: string,
+    @Query('repositoryId') repositoryId?: string,
+    @Query('branch') branch?: string,
+    @Query('category') category?: string,
+    @Query('framework') framework?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.qaService.listDiscoveredTests({
+      projectId: projectId || undefined,
+      repositoryId: repositoryId || undefined,
+      branch: branch || undefined,
+      category: category || undefined,
+      framework: framework || undefined,
+      search: search || undefined,
+    });
+  }
+
+  @RequirePermission('qa:write')
+  @Post('discovered-tests/promote')
+  promoteDiscoveredTests(
+    @CurrentUser() user: RequestUser,
+    @Body({ schema: promoteDiscoveredTestsSchema }) body: PromoteDiscoveredTestsDto,
+  ) {
+    return this.qaService.promoteDiscoveredTests(user.id, body);
+  }
+
+  @RequirePermission('qa:write')
+  @Post('automation-mappings')
+  linkDiscoveredTest(
+    @Body({ schema: linkDiscoveredTestSchema }) body: LinkDiscoveredTestDto,
+  ) {
+    return this.qaService.linkDiscoveredTest(body);
+  }
+
+  @RequirePermission('qa:write')
+  @Delete('automation-mappings/:id')
+  unlinkDiscoveredTest(@Param('id') id: string) {
+    return this.qaService.unlinkDiscoveredTest(id);
   }
 
   @RequirePermission('qa:write')
@@ -145,6 +192,35 @@ export class QaController {
     @Param('id') id: string,
   ) {
     return this.qaService.syncCiTestRun(user.id, id);
+  }
+
+  @RequirePermission('workspace:read')
+  @Get('repositories/:repositoryId/ci-runs/:githubRunId/results')
+  getGithubRunResults(
+    @CurrentUser() user: RequestUser,
+    @Param('repositoryId') repositoryId: string,
+    @Param('githubRunId') githubRunId: string,
+  ) {
+    return this.qaService.getGithubWorkflowRunResults(
+      user.id,
+      repositoryId,
+      githubRunId,
+    );
+  }
+
+  @RequirePermission('qa:write')
+  @Post('repositories/:repositoryId/ci-runs/:githubRunId/ingest')
+  @HttpCode(200)
+  ingestGithubRunResults(
+    @CurrentUser() user: RequestUser,
+    @Param('repositoryId') repositoryId: string,
+    @Param('githubRunId') githubRunId: string,
+  ) {
+    return this.qaService.ingestGithubWorkflowRun(
+      user.id,
+      repositoryId,
+      githubRunId,
+    );
   }
 
   @RequirePermission('qa:write')

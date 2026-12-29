@@ -177,6 +177,23 @@ export const qaSignOffSchema = z.object({
   qaSummary: z.string().trim().max(2000).optional().nullable(),
 });
 
+export const promoteDiscoveredTestsSchema = z.object({
+  discoveredTestIds: z.array(z.string().trim().min(1)).min(1).max(100),
+  suiteId: z.string().trim().optional().nullable(),
+  mappingType: z
+    .enum(['PRIMARY', 'UNIT', 'INTEGRATION', 'API', 'E2E', 'REGRESSION'])
+    .optional(),
+});
+
+export const linkDiscoveredTestSchema = z.object({
+  qaTestCaseId: z.string().trim().min(1),
+  discoveredTestCaseId: z.string().trim().min(1),
+  mappingType: z
+    .enum(['PRIMARY', 'UNIT', 'INTEGRATION', 'API', 'E2E', 'REGRESSION'])
+    .optional()
+    .default('PRIMARY'),
+});
+
 export type UpdateTestProfileDto = z.infer<typeof updateTestProfileSchema>;
 export type CreateQaSuiteDto = z.infer<typeof createQaSuiteSchema>;
 export type UpdateQaSuiteDto = z.infer<typeof updateQaSuiteSchema>;
@@ -189,3 +206,5 @@ export type CreateQaDefectDto = z.infer<typeof createQaDefectSchema>;
 export type UpdateQaDefectDto = z.infer<typeof updateQaDefectSchema>;
 export type PushDefectDto = z.infer<typeof pushDefectSchema>;
 export type QaSignOffDto = z.infer<typeof qaSignOffSchema>;
+export type PromoteDiscoveredTestsDto = z.infer<typeof promoteDiscoveredTestsSchema>;
+export type LinkDiscoveredTestDto = z.infer<typeof linkDiscoveredTestSchema>;

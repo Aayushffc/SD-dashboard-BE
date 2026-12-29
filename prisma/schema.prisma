@@ -392,6 +392,23 @@ enum QaDefectStatus {
   WONT_FIX
 }
 
+enum DiscoveredTestModifier {
+  NORMAL
+  SKIPPED
+  FOCUSED
+  TODO
+  DISABLED
+}
+
+enum QaAutomationMappingType {
+  PRIMARY
+  UNIT
+  INTEGRATION
+  API
+  E2E
+  REGRESSION
+}
+
 // ============================================================================
 // Authentication & Team Models (Auth.js + RBAC)
 // ============================================================================
@@ -731,10 +748,11 @@ model Project {
   repoIssues       RepoIssue[]
   repoCommits      RepoCommit[]
   repoTestProfiles RepoTestProfile[]
-  qaTestSuites     QaTestSuite[]
-  qaTestCases      QaTestCase[]
-  qaTestRuns       QaTestRun[]
-  qaDefects        QaDefect[]
+  qaTestSuites        QaTestSuite[]
+  qaTestCases         QaTestCase[]
+  qaTestRuns          QaTestRun[]
+  qaDefects           QaDefect[]
+  discoveredTestCases DiscoveredTestCase[]
 }
 
 model RepositoryConnection {
@@ -785,10 +803,11 @@ model RepositoryConnection {
   commits          RepoCommit[]
   testProfile      RepoTestProfile?
   documents        Document[]
-  qaTestSuites     QaTestSuite[]
-  qaTestCases      QaTestCase[]
-  qaTestRuns       QaTestRun[]
-  qaDefects        QaDefect[]
+  qaTestSuites        QaTestSuite[]
+  qaTestCases         QaTestCase[]
+  qaTestRuns          QaTestRun[]
+  qaDefects           QaDefect[]
+  discoveredTestCases DiscoveredTestCase[]
 
   @@index([projectId])
 }
@@ -1645,9 +1664,10 @@ model QaTestCase {
   createdById     String?
   createdBy       User?                 @relation("QaCaseCreator", fields: [createdById], references: [id], onDelete: SetNull)
 
-  suites  QaSuiteCase[]
-  results QaTestResult[]
-  defects QaDefect[]
+  suites             QaSuiteCase[]
+  results            QaTestResult[]
+  defects            QaDefect[]
+  automationMappings QaTestAutomationMapping[]
 
   @@unique([projectId, code])
   @@index([projectId, lastStatus])
@@ -1667,27 +1687,33 @@ model QaSuiteCase {
 }
 
 model QaTestRun {
-  id            String            @id @default(cuid())
-  name          String
-  executionMode QaExecutionMode   @default(MANUAL)
-  scopeType     String            @default("SUITE")
-  scopeRef      String?
-  status        QaExecutionStatus @default(RUNNING)
-  branch        String?
-  commitSha     String?
-  environment   String?
-  workflowId    String?
-  githubRunId   String?
-  githubRunUrl  String?
-  totalCount    Int               @default(0)
-  passedCount   Int               @default(0)
-  failedCount   Int               @default(0)
-  blockedCount  Int               @default(0)
-  skippedCount  Int               @default(0)
-  durationMs    Int?
-  logsSummary   String?
-  startedAt     DateTime          @default(now())
-  completedAt   DateTime?
+  id                     String            @id @default(cuid())
+  name                   String
+  executionMode          QaExecutionMode   @default(MANUAL)
+  scopeType              String            @default("SUITE")
+  scopeRef               String?
+  status                 QaExecutionStatus @default(RUNNING)
+  executionStatus        String?
+  resultStatus           String?
+  reportProcessingStatus String?
+  branch                 String?
+  commitSha              String?
+  environment            String?
+  workflowId             String?
+  githubRunId            String?
+  githubRunUrl           String?
+  totalCount             Int               @default(0)
+  passedCount            Int               @default(0)
+  failedCount            Int               @default(0)
+  blockedCount           Int               @default(0)
+  skippedCount           Int               @default(0)
+  errorCount             Int               @default(0)
+  durationMs             Int?
+  logsSummary            String?
+  jobsJson               Json?
+  artifactsJson          Json?
+  startedAt              DateTime          @default(now())
+  completedAt            DateTime?
 
   projectId     String
   project       Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
@@ -1705,31 +1731,39 @@ model QaTestRun {
 
   @@index([projectId, startedAt(sort: Desc)])
   @@index([releaseId])
+  @@index([repositoryId, githubRunId])
 }
 
 model QaTestResult {
-  id                String            @id @default(cuid())
-  status            QaExecutionStatus @default(PENDING)
-  durationMs        Int?
-  notes             String?
-  errorMessage      String?
-  stackTrace        String?
-  evidenceUrls      String[]          @default([])
-  aiFailureAnalysis String?
-  suspectedFiles    String[]          @default([])
-  executedAt        DateTime          @default(now())
+  id                   String            @id @default(cuid())
+  testTitle            String?
+  testFilePath         String?
+  suiteName            String?
+  status               QaExecutionStatus @default(PENDING)
+  durationMs           Int?
+  notes                String?
+  errorMessage         String?
+  stackTrace           String?
+  failureClusterKey    String?
+  evidenceUrls         String[]          @default([])
+  aiFailureAnalysis    String?
+  suspectedFiles       String[]          @default([])
+  executedAt           DateTime          @default(now())
 
   runId        String
   run          QaTestRun   @relation(fields: [runId], references: [id], onDelete: Cascade)
-  testCaseId   String?
-  testCase     QaTestCase? @relation(fields: [testCaseId], references: [id], onDelete: SetNull)
-  executedById String?
-  executedBy   User?       @relation("QaResultExecutor", fields: [executedById], references: [id], onDelete: SetNull)
+  testCaseId           String?
+  testCase             QaTestCase?         @relation(fields: [testCaseId], references: [id], onDelete: SetNull)
+  discoveredTestCaseId String?
+  discoveredTestCase   DiscoveredTestCase? @relation(fields: [discoveredTestCaseId], references: [id], onDelete: SetNull)
+  executedById         String?
+  executedBy           User?               @relation("QaResultExecutor", fields: [executedById], references: [id], onDelete: SetNull)
 
   defects QaDefect[]
 
   @@index([runId, status])
   @@index([testCaseId])
+  @@index([discoveredTestCaseId])
 }
 
 model QaDefect {
@@ -1766,4 +1800,82 @@ model QaDefect {
   @@unique([projectId, code])
   @@index([projectId, status])
   @@index([severity])
+}
+
+model DiscoveredTestCase {
+  id                  String                 @id @default(cuid())
+  externalKey         String
+  currentTitle        String
+  currentFilePath     String
+  currentSuitePath    String[]               @default([])
+  fullTitle           String
+  framework           String                 @default("UNKNOWN")
+  frameworkConfidence String                 @default("UNKNOWN")
+  testCategory        QaTestType             @default(UNIT)
+  currentModifier     DiscoveredTestModifier @default(NORMAL)
+  currentLineNumber   Int?
+  currentEndLine      Int?
+  lastSeenBranch      String                 @default("main")
+  lastSeenCommitSha   String?
+  isParameterized     Boolean                @default(false)
+  lastDiscoveredAt    DateTime               @default(now())
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
+
+  projectId    String
+  project      Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  repositoryId String
+  repository   RepositoryConnection @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  versions    DiscoveredTestCaseVersion[]
+  qaMappings  QaTestAutomationMapping[]
+  testResults QaTestResult[]
+
+  @@unique([repositoryId, externalKey])
+  @@index([projectId, testCategory])
+  @@index([repositoryId, currentFilePath])
+  @@index([repositoryId, framework])
+}
+
+model DiscoveredTestCaseVersion {
+  id                String                 @id @default(cuid())
+  repositoryId      String
+  branch            String
+  commitSha         String                 @default("")
+  title             String
+  filePath          String
+  suitePath         String[]               @default([])
+  fullTitle         String
+  framework         String                 @default("UNKNOWN")
+  testCategory      QaTestType             @default(UNIT)
+  lineNumber        Int?
+  endLine           Int?
+  modifier          DiscoveredTestModifier @default(NORMAL)
+  isLatestOnBranch  Boolean                @default(true)
+  isDeletedInBranch Boolean                @default(false)
+  discoveredAt      DateTime               @default(now())
+
+  discoveredTestCaseId String
+  discoveredTestCase   DiscoveredTestCase @relation(fields: [discoveredTestCaseId], references: [id], onDelete: Cascade)
+
+  @@unique([discoveredTestCaseId, branch, commitSha])
+  @@index([repositoryId, branch, isLatestOnBranch, isDeletedInBranch])
+  @@index([discoveredTestCaseId, branch, discoveredAt(sort: Desc)])
+}
+
+model QaTestAutomationMapping {
+  id          String                  @id @default(cuid())
+  mappingType QaAutomationMappingType @default(PRIMARY)
+  isActive    Boolean                 @default(true)
+  createdAt   DateTime                @default(now())
+  updatedAt   DateTime                @updatedAt
+
+  qaTestCaseId         String
+  qaTestCase           QaTestCase         @relation(fields: [qaTestCaseId], references: [id], onDelete: Cascade)
+  discoveredTestCaseId String
+  discoveredTestCase   DiscoveredTestCase @relation(fields: [discoveredTestCaseId], references: [id], onDelete: Cascade)
+
+  @@unique([qaTestCaseId, discoveredTestCaseId])
+  @@index([qaTestCaseId])
+  @@index([discoveredTestCaseId])
 }

@@ -5,17 +5,25 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type { QaExecutionStatus } from '@prisma/client';
+import type { Prisma, QaExecutionStatus, QaTestType } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service.js';
 import { AzureDevopsService } from '../azure-devops/azure-devops.service.js';
 import { GithubService } from '../github/github.service.js';
 import { RepoIntelligenceService } from '../github/repo-intelligence.service.js';
+import {
+  extractSafeReportFilesFromZip,
+  parseCiReportContent,
+  sanitizeCiLogExcerpt,
+  type ParsedCiTestResult,
+} from './qa-report.parser.js';
 import type {
   AiGenerateQaPlanDto,
   CreateManualRunDto,
   CreateQaDefectDto,
   CreateQaSuiteDto,
   CreateQaTestCaseDto,
+  LinkDiscoveredTestDto,
+  PromoteDiscoveredTestsDto,
   PushDefectDto,
   QaSignOffDto,
   TriggerCiTestRunDto,
@@ -60,6 +68,7 @@ export class QaService {
       runs,
       defects,
       releases,
+      discoveredTestVersions,
     ] = await Promise.all([
       this.prisma.project.findMany({
         orderBy: { name: 'asc' },
@@ -135,6 +144,23 @@ export class QaService {
             select: { id: true, externalId: true, title: true, state: true },
           },
           suites: { select: { suiteId: true } },
+          automationMappings: {
+            where: { isActive: true },
+            select: {
+              id: true,
+              mappingType: true,
+              discoveredTestCase: {
+                select: {
+                  id: true,
+                  currentTitle: true,
+                  currentFilePath: true,
+                  framework: true,
+                  testCategory: true,
+                  currentModifier: true,
+                },
+              },
+            },
+          },
         },
         orderBy: { updatedAt: 'desc' },
         take: 250,
@@ -183,7 +209,65 @@ export class QaService {
         orderBy: { createdAt: 'desc' },
         take: 30,
       }),
+      this.prisma.discoveredTestCaseVersion.findMany({
+        where: {
+          isLatestOnBranch: true,
+          isDeletedInBranch: false,
+          ...(filters?.projectId
+            ? { discoveredTestCase: { projectId: filters.projectId } }
+            : {}),
+        },
+        include: {
+          discoveredTestCase: {
+            select: {
+              id: true,
+              externalKey: true,
+              projectId: true,
+              repositoryId: true,
+              frameworkConfidence: true,
+              isParameterized: true,
+              repository: {
+                select: { id: true, fullName: true, defaultBranch: true },
+              },
+              qaMappings: {
+                where: { isActive: true },
+                select: {
+                  id: true,
+                  mappingType: true,
+                  qaTestCase: { select: { id: true, code: true, title: true } },
+                },
+              },
+            },
+          },
+        },
+        orderBy: [{ filePath: 'asc' }, { lineNumber: 'asc' }],
+        take: 500,
+      }),
     ]);
+
+    const discoveredTests = discoveredTestVersions.map((v) => ({
+      id: v.discoveredTestCase.id,
+      versionId: v.id,
+      externalKey: v.discoveredTestCase.externalKey,
+      projectId: v.discoveredTestCase.projectId,
+      repositoryId: v.discoveredTestCase.repositoryId,
+      repository: v.discoveredTestCase.repository,
+      title: v.title,
+      suitePath: v.suitePath,
+      fullTitle: v.fullTitle,
+      filePath: v.filePath,
+      lineNumber: v.lineNumber,
+      endLine: v.endLine,
+      framework: v.framework,
+      frameworkConfidence: v.discoveredTestCase.frameworkConfidence,
+      testCategory: v.testCategory,
+      modifier: v.modifier,
+      isParameterized: v.discoveredTestCase.isParameterized,
+      branch: v.branch,
+      commitSha: v.commitSha,
+      discoveredAt: v.discoveredAt,
+      qaMappings: v.discoveredTestCase.qaMappings,
+    }));
 
     const totalCases = testCases.length;
     const passedCases = testCases.filter((c) => c.lastStatus === 'PASSED').length;
@@ -212,6 +296,7 @@ export class QaService {
       runs,
       defects,
       releases,
+      discoveredTests,
       metrics: {
         totalCases,
         automatedCases,
@@ -223,6 +308,13 @@ export class QaService {
         openDefects,
         criticalDefects,
         verifiedProfiles: testProfiles.filter((p) => p.isVerified).length,
+        totalDiscoveredTests: discoveredTests.length,
+        discoveredSkippedCount: discoveredTests.filter(
+          (t) => t.modifier === 'SKIPPED' || t.modifier === 'DISABLED',
+        ).length,
+        discoveredFocusedCount: discoveredTests.filter(
+          (t) => t.modifier === 'FOCUSED',
+        ).length,
       },
     };
   }
@@ -908,36 +1000,576 @@ ${recentCommits.map((c) => `${c.sha.slice(0, 7)}: ${c.message.split('\n')[0]}`).
 
     await this.githubService.resync(userId, run.repositoryId);
 
-    const latestGhRun = await this.prisma.gitHubWorkflowRun.findFirst({
-      where: {
-        repositoryId: run.repositoryId,
-        ...(run.branch ? { branch: run.branch } : {}),
-      },
-      orderBy: [{ startedAt: 'desc' }, { createdAt: 'desc' }],
-    });
+    const targetGhRun = run.githubRunId
+      ? await this.prisma.gitHubWorkflowRun.findFirst({
+          where: { repositoryId: run.repositoryId, githubRunId: run.githubRunId },
+        })
+      : await this.prisma.gitHubWorkflowRun.findFirst({
+          where: {
+            repositoryId: run.repositoryId,
+            ...(run.branch ? { branch: run.branch } : {}),
+          },
+          orderBy: [{ startedAt: 'desc' }, { createdAt: 'desc' }],
+        });
 
-    if (!latestGhRun) {
+    if (!targetGhRun) {
       return run;
     }
 
-    const mappedStatus: QaExecutionStatus =
-      latestGhRun.status === 'completed'
-        ? latestGhRun.conclusion === 'success'
-          ? 'PASSED'
-          : latestGhRun.conclusion === 'cancelled' || latestGhRun.conclusion === 'skipped'
-            ? 'SKIPPED'
-            : 'FAILED'
-        : 'RUNNING';
+    return this.ingestGithubWorkflowRun(
+      userId,
+      run.repositoryId,
+      targetGhRun.githubRunId,
+      run.id,
+    );
+  }
 
-    return this.prisma.qaTestRun.update({
-      where: { id: run.id },
-      data: {
-        status: mappedStatus,
-        githubRunId: latestGhRun.githubRunId,
-        githubRunUrl: latestGhRun.htmlUrl,
-        commitSha: latestGhRun.commitSha,
-        completedAt: latestGhRun.status === 'completed' ? new Date() : null,
-        logsSummary: `GitHub Run #${latestGhRun.runNumber ?? latestGhRun.githubRunId} (${latestGhRun.name}): ${latestGhRun.conclusion ?? latestGhRun.status}`,
+  async getGithubWorkflowRunResults(
+    userId: string,
+    repositoryId: string,
+    githubRunId: string,
+  ) {
+    const existing = await this.prisma.qaTestRun.findFirst({
+      where: { repositoryId, githubRunId: String(githubRunId) },
+      include: {
+        project: { select: { id: true, code: true, name: true } },
+        repository: { select: { id: true, fullName: true } },
+        results: {
+          orderBy: [{ status: 'asc' }, { executedAt: 'desc' }],
+          include: {
+            testCase: { select: { id: true, code: true, title: true } },
+          },
+        },
+      },
+    });
+    if (existing) {
+      return { run: existing, ingested: true };
+    }
+
+    // Read-only live jobs preview if not yet ingested into QaTestRun
+    const repo = await this.prisma.repositoryConnection.findUnique({
+      where: { id: repositoryId },
+      select: { id: true, owner: true, repo: true, fullName: true, projectId: true },
+    });
+    if (!repo) throw new NotFoundException('Repository not found.');
+
+    const base = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
+    const [jobsRes, ghRun] = await Promise.all([
+      this.githubService
+        .fetchGitHubApi(userId, `${base}/actions/runs/${encodeURIComponent(githubRunId)}/jobs?per_page=50`)
+        .catch(() => null),
+      this.prisma.gitHubWorkflowRun.findFirst({
+        where: { repositoryId, githubRunId: String(githubRunId) },
+      }),
+    ]);
+
+    const jobsJson =
+      jobsRes && jobsRes.response.ok
+        ? (
+            (await jobsRes.response.json()) as {
+              jobs?: Array<{
+                id: number;
+                name: string;
+                status: string;
+                conclusion: string | null;
+                started_at: string | null;
+                completed_at: string | null;
+                html_url: string;
+                steps?: Array<{
+                  number: number;
+                  name: string;
+                  status: string;
+                  conclusion: string | null;
+                }>;
+              }>;
+            }
+          ).jobs?.map((j) => ({
+            id: j.id,
+            name: j.name,
+            status: j.status,
+            conclusion: j.conclusion,
+            startedAt: j.started_at,
+            completedAt: j.completed_at,
+            htmlUrl: j.html_url,
+            steps: (j.steps ?? []).map((s) => ({
+              number: s.number,
+              name: s.name,
+              status: s.status,
+              conclusion: s.conclusion,
+            })),
+          })) ?? []
+        : [];
+
+    return {
+      ingested: false,
+      run: {
+        id: `preview-${githubRunId}`,
+        name: ghRun?.name ?? `Workflow Run #${githubRunId}`,
+        executionMode: 'AUTOMATED_CI' as const,
+        status:
+          ghRun?.status === 'completed'
+            ? ghRun.conclusion === 'success'
+              ? 'PASSED'
+              : 'FAILED'
+            : 'RUNNING',
+        executionStatus: ghRun?.status ?? 'unknown',
+        resultStatus: null,
+        reportProcessingStatus: 'NOT_INGESTED',
+        branch: ghRun?.branch ?? null,
+        commitSha: ghRun?.commitSha ?? null,
+        githubRunId,
+        githubRunUrl: ghRun?.htmlUrl ?? null,
+        totalCount: 0,
+        passedCount: 0,
+        failedCount: 0,
+        skippedCount: 0,
+        blockedCount: 0,
+        durationMs: null,
+        logsSummary: null,
+        jobsJson,
+        artifactsJson: [],
+        results: [],
+      },
+    };
+  }
+
+  async ingestGithubWorkflowRun(
+    userId: string,
+    repositoryId: string,
+    githubRunId: string,
+    existingQaRunId?: string,
+  ) {
+    const repo = await this.prisma.repositoryConnection.findUnique({
+      where: { id: repositoryId },
+      select: {
+        id: true,
+        owner: true,
+        repo: true,
+        fullName: true,
+        defaultBranch: true,
+        projectId: true,
+      },
+    });
+    if (!repo) {
+      throw new NotFoundException('Connected repository not found.');
+    }
+
+    const base = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
+    const [runAttempt, jobsAttempt, artifactsAttempt] = await Promise.all([
+      this.githubService
+        .fetchGitHubApi(userId, `${base}/actions/runs/${encodeURIComponent(githubRunId)}`)
+        .catch(() => null),
+      this.githubService
+        .fetchGitHubApi(userId, `${base}/actions/runs/${encodeURIComponent(githubRunId)}/jobs?per_page=50`)
+        .catch(() => null),
+      this.githubService
+        .fetchGitHubApi(userId, `${base}/actions/runs/${encodeURIComponent(githubRunId)}/artifacts?per_page=20`)
+        .catch(() => null),
+    ]);
+
+    const dbGhRun = await this.prisma.gitHubWorkflowRun.findFirst({
+      where: { repositoryId, githubRunId: String(githubRunId) },
+    });
+
+    const ghRunApi =
+      runAttempt && runAttempt.response.ok
+        ? ((await runAttempt.response.json()) as {
+            id?: number;
+            name?: string;
+            head_branch?: string;
+            head_sha?: string;
+            status?: string;
+            conclusion?: string | null;
+            html_url?: string;
+            run_number?: number;
+            created_at?: string;
+          })
+        : null;
+
+    const executionStatus = ghRunApi?.status ?? dbGhRun?.status ?? 'completed';
+    const conclusion = ghRunApi?.conclusion ?? dbGhRun?.conclusion ?? null;
+    const branch = ghRunApi?.head_branch ?? dbGhRun?.branch ?? repo.defaultBranch;
+    const commitSha = ghRunApi?.head_sha ?? dbGhRun?.commitSha ?? null;
+    const htmlUrl = ghRunApi?.html_url ?? dbGhRun?.htmlUrl ?? `${base}/actions/runs/${githubRunId}`;
+    const runName = ghRunApi?.name ?? dbGhRun?.name ?? `Workflow #${githubRunId}`;
+    const runNumber = ghRunApi?.run_number ?? dbGhRun?.runNumber ?? null;
+
+    const jobsRaw =
+      jobsAttempt && jobsAttempt.response.ok
+        ? ((await jobsAttempt.response.json()) as {
+            jobs?: Array<{
+              id: number;
+              name: string;
+              status: string;
+              conclusion: string | null;
+              started_at: string | null;
+              completed_at: string | null;
+              html_url: string;
+              steps?: Array<{
+                number: number;
+                name: string;
+                status: string;
+                conclusion: string | null;
+              }>;
+            }>;
+          }).jobs ?? []
+        : [];
+
+    const jobsJson = jobsRaw.map((j) => ({
+      id: j.id,
+      name: j.name,
+      status: j.status,
+      conclusion: j.conclusion,
+      startedAt: j.started_at,
+      completedAt: j.completed_at,
+      htmlUrl: j.html_url,
+      steps: (j.steps ?? []).map((s) => ({
+        number: s.number,
+        name: s.name,
+        status: s.status,
+        conclusion: s.conclusion,
+      })),
+    }));
+
+    const artifactsRaw =
+      artifactsAttempt && artifactsAttempt.response.ok
+        ? ((await artifactsAttempt.response.json()) as {
+            artifacts?: Array<{
+              id: number;
+              name: string;
+              size_in_bytes: number;
+              expired: boolean;
+            }>;
+          }).artifacts ?? []
+        : [];
+
+    const artifactsStatus: Array<{
+      id: number;
+      name: string;
+      sizeInBytes: number;
+      expired: boolean;
+      status: string;
+      parsedTests: number;
+    }> = [];
+
+    const parsedTestResults: ParsedCiTestResult[] = [];
+    let hasExpiredOnly = artifactsRaw.length > 0 && artifactsRaw.every((a) => a.expired);
+
+    for (const art of artifactsRaw.slice(0, 8)) {
+      if (art.expired) {
+        artifactsStatus.push({
+          id: art.id,
+          name: art.name,
+          sizeInBytes: art.size_in_bytes,
+          expired: true,
+          status: 'EXPIRED',
+          parsedTests: 0,
+        });
+        continue;
+      }
+      if (art.size_in_bytes > 25 * 1024 * 1024) {
+        artifactsStatus.push({
+          id: art.id,
+          name: art.name,
+          sizeInBytes: art.size_in_bytes,
+          expired: false,
+          status: 'SKIPPED_TOO_LARGE',
+          parsedTests: 0,
+        });
+        continue;
+      }
+
+      hasExpiredOnly = false;
+      try {
+        const zipRes = await this.githubService.fetchGitHubApi(
+          userId,
+          `${base}/actions/artifacts/${art.id}/zip`,
+        );
+        if (!zipRes.response.ok) {
+          artifactsStatus.push({
+            id: art.id,
+            name: art.name,
+            sizeInBytes: art.size_in_bytes,
+            expired: false,
+            status: 'DOWNLOAD_FAILED',
+            parsedTests: 0,
+          });
+          continue;
+        }
+        const buf = Buffer.from(await zipRes.response.arrayBuffer());
+        const entries = extractSafeReportFilesFromZip(buf);
+        let parsedForArtifact = 0;
+        for (const entry of entries) {
+          const parsed = parseCiReportContent(entry.name, entry.content);
+          if (parsed) {
+            parsedTestResults.push(...parsed.results);
+            parsedForArtifact += parsed.results.length;
+          }
+        }
+        artifactsStatus.push({
+          id: art.id,
+          name: art.name,
+          sizeInBytes: art.size_in_bytes,
+          expired: false,
+          status: parsedForArtifact > 0 ? 'PARSED' : 'NO_RECOGNIZED_REPORTS',
+          parsedTests: parsedForArtifact,
+        });
+      } catch {
+        artifactsStatus.push({
+          id: art.id,
+          name: art.name,
+          sizeInBytes: art.size_in_bytes,
+          expired: false,
+          status: 'FAILED',
+          parsedTests: 0,
+        });
+      }
+    }
+
+    // Fetch sanitized job logs excerpt when no structured test artifacts were found (or on failed runs)
+    const logChunks: string[] = [];
+    if (parsedTestResults.length === 0 || conclusion === 'failure') {
+      const targetJobs = [...jobsRaw]
+        .sort((a, b) => {
+          const aScore = a.conclusion === 'failure' ? 2 : /test|spec|jest|vitest|playwright|pytest/i.test(a.name) ? 1 : 0;
+          const bScore = b.conclusion === 'failure' ? 2 : /test|spec|jest|vitest|playwright|pytest/i.test(b.name) ? 1 : 0;
+          return bScore - aScore;
+        })
+        .slice(0, 2);
+
+      for (const job of targetJobs) {
+        try {
+          const logRes = await this.githubService.fetchGitHubApi(
+            userId,
+            `${base}/actions/jobs/${job.id}/logs`,
+          );
+          if (logRes.response.ok) {
+            const rawLog = await logRes.response.text();
+            const excerpt = sanitizeCiLogExcerpt(rawLog);
+            if (excerpt) {
+              logChunks.push(`[${job.name}]\n${excerpt}`);
+            }
+          }
+        } catch {
+          // ignore unavailable logs
+        }
+      }
+    }
+
+    const totalCount = parsedTestResults.length;
+    const passedCount = parsedTestResults.filter((r) => r.status === 'PASSED').length;
+    const failedCount = parsedTestResults.filter((r) => r.status === 'FAILED').length;
+    const skippedCount = parsedTestResults.filter((r) => r.status === 'SKIPPED').length;
+
+    const mappedStatus: QaExecutionStatus =
+      executionStatus !== 'completed'
+        ? 'RUNNING'
+        : failedCount > 0 || (conclusion && conclusion !== 'success' && conclusion !== 'skipped' && conclusion !== 'cancelled')
+          ? 'FAILED'
+          : conclusion === 'cancelled' || conclusion === 'skipped'
+            ? 'SKIPPED'
+            : 'PASSED';
+
+    const reportProcessingStatus =
+      parsedTestResults.length > 0
+        ? 'PARSED'
+        : hasExpiredOnly
+          ? 'EXPIRED'
+          : artifactsRaw.length === 0
+            ? 'NO_ARTIFACTS'
+            : 'NO_REPORTS';
+
+    const resultStatus =
+      executionStatus !== 'completed'
+        ? 'RUNNING'
+        : parsedTestResults.length > 0
+          ? failedCount > 0
+            ? 'FAILED'
+            : 'PASSED'
+          : conclusion === 'success'
+            ? 'PASSED_NO_REPORTS'
+            : conclusion === 'failure'
+              ? 'FAILED_NO_REPORTS'
+              : 'UNKNOWN';
+
+    const durationMs = jobsRaw.reduce((sum, j) => {
+      if (j.started_at && j.completed_at) {
+        const diff = new Date(j.completed_at).getTime() - new Date(j.started_at).getTime();
+        return diff > 0 ? sum + diff : sum;
+      }
+      return sum;
+    }, 0) || null;
+
+    const logsSummary =
+      logChunks.length > 0
+        ? logChunks.join('\n\n').slice(0, 4000)
+        : `GitHub Run #${runNumber ?? githubRunId} (${runName}): ${conclusion ?? executionStatus}` +
+          (totalCount > 0 ? ` · ${passedCount}/${totalCount} tests passed` : '');
+
+    // Match parsed tests back to DiscoveredTestCase + QaTestCase via QaTestAutomationMapping
+    const discoveredRows =
+      parsedTestResults.length > 0
+        ? await this.prisma.discoveredTestCase.findMany({
+            where: { repositoryId },
+            select: {
+              id: true,
+              currentTitle: true,
+              currentFilePath: true,
+              fullTitle: true,
+              qaMappings: {
+                where: { isActive: true },
+                select: { qaTestCaseId: true },
+              },
+            },
+          })
+        : [];
+
+    // Cluster failures before calling AI (at most 5 unique error clusters per run)
+    const clusterDiagCache = new Map<
+      string,
+      { analysis: string; suspectedFiles: string[] }
+    >();
+    let aiCallsUsed = 0;
+    for (const r of parsedTestResults) {
+      if (r.status !== 'FAILED') continue;
+      const key = r.failureClusterKey ?? `err:${(r.errorMessage ?? '').slice(0, 80)}`;
+      if (clusterDiagCache.has(key)) continue;
+      if (aiCallsUsed < 5 && (r.errorMessage || r.stackTrace)) {
+        aiCallsUsed += 1;
+        const diag = await this.analyzeFailure(
+          repositoryId,
+          r.errorMessage,
+          r.stackTrace,
+        );
+        clusterDiagCache.set(key, diag);
+      } else {
+        clusterDiagCache.set(key, {
+          analysis: r.errorMessage
+            ? `Failure: ${r.errorMessage}`
+            : 'Test failed during CI execution.',
+          suspectedFiles: r.filePath ? [r.filePath] : [],
+        });
+      }
+    }
+
+    const existingRun = existingQaRunId
+      ? await this.prisma.qaTestRun.findUnique({ where: { id: existingQaRunId } })
+      : await this.prisma.qaTestRun.findFirst({
+          where: { repositoryId, githubRunId: String(githubRunId) },
+        });
+
+    const runPayload = {
+      name: `${runName}${runNumber ? ` #${runNumber}` : ''}`,
+      executionMode: 'AUTOMATED_CI' as const,
+      scopeType: 'REGRESSION',
+      status: mappedStatus,
+      executionStatus,
+      resultStatus,
+      reportProcessingStatus,
+      branch,
+      commitSha,
+      environment: 'GitHub Actions CI',
+      githubRunId: String(githubRunId),
+      githubRunUrl: htmlUrl,
+      totalCount,
+      passedCount,
+      failedCount,
+      skippedCount,
+      blockedCount: 0,
+      errorCount: failedCount,
+      durationMs,
+      logsSummary,
+      jobsJson: jobsJson as unknown as Prisma.InputJsonValue,
+      artifactsJson: artifactsStatus as unknown as Prisma.InputJsonValue,
+      completedAt: executionStatus === 'completed' ? new Date() : null,
+    };
+
+    const qaRun = existingRun
+      ? await this.prisma.qaTestRun.update({
+          where: { id: existingRun.id },
+          data: runPayload,
+        })
+      : await this.prisma.qaTestRun.create({
+          data: {
+            ...runPayload,
+            projectId: repo.projectId,
+            repositoryId: repo.id,
+            triggeredById: userId,
+          },
+        });
+
+    if (parsedTestResults.length > 0) {
+      await this.prisma.qaTestResult.deleteMany({
+        where: { runId: qaRun.id },
+      });
+
+      const now = new Date();
+      const matchedCaseUpdates = new Map<string, QaExecutionStatus>();
+
+      const resultCreateRows = parsedTestResults.slice(0, 400).map((r) => {
+        const matchedDiscovered = discoveredRows.find(
+          (d) =>
+            (r.filePath &&
+              d.currentFilePath === r.filePath &&
+              d.currentTitle === r.testTitle) ||
+            d.fullTitle === (r.suiteName ? `${r.suiteName} > ${r.testTitle}` : r.testTitle) ||
+            d.currentTitle === r.testTitle,
+        );
+        const linkedQaId = matchedDiscovered?.qaMappings[0]?.qaTestCaseId ?? null;
+        if (linkedQaId) {
+          matchedCaseUpdates.set(linkedQaId, r.status);
+        }
+        const clusterKey = r.failureClusterKey ?? `err:${(r.errorMessage ?? '').slice(0, 80)}`;
+        const diag = r.status === 'FAILED' ? clusterDiagCache.get(clusterKey) : undefined;
+
+        return {
+          runId: qaRun.id,
+          testCaseId: linkedQaId,
+          discoveredTestCaseId: matchedDiscovered?.id ?? null,
+          testTitle: r.testTitle,
+          testFilePath: r.filePath,
+          suiteName: r.suiteName,
+          status: r.status,
+          durationMs: r.durationMs,
+          errorMessage: r.errorMessage,
+          stackTrace: r.stackTrace,
+          failureClusterKey: r.failureClusterKey,
+          aiFailureAnalysis: diag?.analysis ?? null,
+          suspectedFiles: diag?.suspectedFiles ?? [],
+          executedById: userId,
+          executedAt: now,
+        };
+      });
+
+      for (let i = 0; i < resultCreateRows.length; i += 100) {
+        await this.prisma.qaTestResult.createMany({
+          data: resultCreateRows.slice(i, i + 100),
+        });
+      }
+
+      if (matchedCaseUpdates.size > 0) {
+        await Promise.all(
+          Array.from(matchedCaseUpdates.entries()).map(([tcId, st]) =>
+            this.prisma.qaTestCase.updateMany({
+              where: { id: tcId },
+              data: { lastStatus: st, lastRunAt: now },
+            }),
+          ),
+        );
+      }
+    }
+
+    return this.prisma.qaTestRun.findUnique({
+      where: { id: qaRun.id },
+      include: {
+        project: { select: { id: true, code: true, name: true } },
+        repository: { select: { id: true, fullName: true } },
+        results: {
+          orderBy: [{ status: 'asc' }, { executedAt: 'desc' }],
+          include: {
+            testCase: { select: { id: true, code: true, title: true } },
+          },
+        },
       },
     });
   }
@@ -1153,5 +1785,235 @@ ${recentCommits.map((c) => `${c.sha.slice(0, 7)}: ${c.message.split('\n')[0]}`).
         ...(dto.qaSummary !== undefined ? { qaSummary: dto.qaSummary } : {}),
       },
     });
+  }
+
+  async listDiscoveredTests(filters: {
+    projectId?: string;
+    repositoryId?: string;
+    branch?: string;
+    category?: string;
+    framework?: string;
+    search?: string;
+  }) {
+    const q = filters.search?.trim();
+    const versions = await this.prisma.discoveredTestCaseVersion.findMany({
+      where: {
+        isLatestOnBranch: true,
+        isDeletedInBranch: false,
+        ...(filters.repositoryId ? { repositoryId: filters.repositoryId } : {}),
+        ...(filters.branch ? { branch: filters.branch } : {}),
+        ...(filters.category
+          ? { testCategory: filters.category as QaTestType }
+          : {}),
+        ...(filters.framework ? { framework: filters.framework } : {}),
+        ...(filters.projectId
+          ? { discoveredTestCase: { projectId: filters.projectId } }
+          : {}),
+        ...(q
+          ? {
+              OR: [
+                { fullTitle: { contains: q, mode: 'insensitive' } },
+                { filePath: { contains: q, mode: 'insensitive' } },
+              ],
+            }
+          : {}),
+      },
+      include: {
+        discoveredTestCase: {
+          select: {
+            id: true,
+            externalKey: true,
+            projectId: true,
+            repositoryId: true,
+            frameworkConfidence: true,
+            isParameterized: true,
+            repository: {
+              select: { id: true, fullName: true, defaultBranch: true },
+            },
+            qaMappings: {
+              where: { isActive: true },
+              select: {
+                id: true,
+                mappingType: true,
+                qaTestCase: { select: { id: true, code: true, title: true } },
+              },
+            },
+          },
+        },
+      },
+      orderBy: [{ filePath: 'asc' }, { lineNumber: 'asc' }],
+      take: 600,
+    });
+
+    return {
+      tests: versions.map((v) => ({
+        id: v.discoveredTestCase.id,
+        versionId: v.id,
+        externalKey: v.discoveredTestCase.externalKey,
+        projectId: v.discoveredTestCase.projectId,
+        repositoryId: v.discoveredTestCase.repositoryId,
+        repository: v.discoveredTestCase.repository,
+        title: v.title,
+        suitePath: v.suitePath,
+        fullTitle: v.fullTitle,
+        filePath: v.filePath,
+        lineNumber: v.lineNumber,
+        endLine: v.endLine,
+        framework: v.framework,
+        frameworkConfidence: v.discoveredTestCase.frameworkConfidence,
+        testCategory: v.testCategory,
+        modifier: v.modifier,
+        isParameterized: v.discoveredTestCase.isParameterized,
+        branch: v.branch,
+        commitSha: v.commitSha,
+        discoveredAt: v.discoveredAt,
+        qaMappings: v.discoveredTestCase.qaMappings,
+      })),
+    };
+  }
+
+  async promoteDiscoveredTests(userId: string, dto: PromoteDiscoveredTestsDto) {
+    const discovered = await this.prisma.discoveredTestCase.findMany({
+      where: { id: { in: dto.discoveredTestIds } },
+      include: {
+        qaMappings: { where: { isActive: true } },
+      },
+    });
+    if (discovered.length === 0) {
+      throw new NotFoundException('No discovered tests found for promotion.');
+    }
+
+    const createdCases: Array<{ id: string; code: string; title: string }> = [];
+    let reusedCount = 0;
+
+    for (const item of discovered) {
+      let qaCaseId: string | null = item.qaMappings[0]?.qaTestCaseId ?? null;
+
+      if (!qaCaseId) {
+        // Duplicate check by same repository + file + title
+        const existingMatch = await this.prisma.qaTestCase.findFirst({
+          where: {
+            projectId: item.projectId,
+            automatedFilePath: item.currentFilePath,
+            title: item.currentTitle,
+          },
+          select: { id: true, code: true, title: true },
+        });
+        if (existingMatch) {
+          qaCaseId = existingMatch.id;
+          reusedCount += 1;
+        }
+      } else {
+        reusedCount += 1;
+      }
+
+      if (!qaCaseId) {
+        const count = await this.prisma.qaTestCase.count({
+          where: { projectId: item.projectId },
+        });
+        const code = `TC-${String(count + 1).padStart(3, '0')}`;
+        const created = await this.prisma.qaTestCase.create({
+          data: {
+            code,
+            projectId: item.projectId,
+            repositoryId: item.repositoryId,
+            title: item.currentTitle,
+            description:
+              item.currentSuitePath.length > 0
+                ? `Suite: ${item.currentSuitePath.join(' > ')} (${item.currentFilePath}:${item.currentLineNumber ?? 1})`
+                : `Discovered automated test in ${item.currentFilePath}:${item.currentLineNumber ?? 1}`,
+            expectedResult: `Automated ${item.framework} test passes cleanly.`,
+            testType: item.testCategory,
+            automationStatus: 'AUTOMATED',
+            framework: item.framework,
+            automatedFilePath: item.currentFilePath,
+            branchName: item.lastSeenBranch,
+            createdById: userId,
+          },
+          select: { id: true, code: true, title: true },
+        });
+        qaCaseId = created.id;
+        createdCases.push(created);
+      }
+
+      await this.prisma.qaTestAutomationMapping.upsert({
+        where: {
+          qaTestCaseId_discoveredTestCaseId: {
+            qaTestCaseId: qaCaseId,
+            discoveredTestCaseId: item.id,
+          },
+        },
+        update: {
+          isActive: true,
+          mappingType: dto.mappingType ?? 'PRIMARY',
+        },
+        create: {
+          qaTestCaseId: qaCaseId,
+          discoveredTestCaseId: item.id,
+          mappingType: dto.mappingType ?? 'PRIMARY',
+          isActive: true,
+        },
+      });
+
+      if (dto.suiteId) {
+        await this.prisma.qaSuiteCase.upsert({
+          where: {
+            suiteId_testCaseId: { suiteId: dto.suiteId, testCaseId: qaCaseId },
+          },
+          update: {},
+          create: { suiteId: dto.suiteId, testCaseId: qaCaseId },
+        });
+      }
+    }
+
+    return {
+      createdCount: createdCases.length,
+      reusedCount,
+      createdCases,
+    };
+  }
+
+  async linkDiscoveredTest(dto: LinkDiscoveredTestDto) {
+    const [qaCase, discovered] = await Promise.all([
+      this.prisma.qaTestCase.findUnique({
+        where: { id: dto.qaTestCaseId },
+        select: { id: true },
+      }),
+      this.prisma.discoveredTestCase.findUnique({
+        where: { id: dto.discoveredTestCaseId },
+        select: { id: true },
+      }),
+    ]);
+    if (!qaCase || !discovered) {
+      throw new NotFoundException('QA test case or discovered test not found.');
+    }
+
+    return this.prisma.qaTestAutomationMapping.upsert({
+      where: {
+        qaTestCaseId_discoveredTestCaseId: {
+          qaTestCaseId: dto.qaTestCaseId,
+          discoveredTestCaseId: dto.discoveredTestCaseId,
+        },
+      },
+      update: { isActive: true, mappingType: dto.mappingType },
+      create: {
+        qaTestCaseId: dto.qaTestCaseId,
+        discoveredTestCaseId: dto.discoveredTestCaseId,
+        mappingType: dto.mappingType,
+        isActive: true,
+      },
+    });
+  }
+
+  async unlinkDiscoveredTest(mappingId: string) {
+    const existing = await this.prisma.qaTestAutomationMapping.findUnique({
+      where: { id: mappingId },
+      select: { id: true },
+    });
+    if (!existing) {
+      throw new NotFoundException('Automation mapping not found.');
+    }
+    await this.prisma.qaTestAutomationMapping.delete({ where: { id: mappingId } });
+    return { deleted: true };
   }
 }

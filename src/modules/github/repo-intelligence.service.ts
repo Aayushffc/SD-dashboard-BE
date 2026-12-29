@@ -17,6 +17,11 @@ import {
   shouldIgnoreRepoPath,
   type PreparedEmbeddingChunk,
 } from './repo-intelligence.parser.js';
+import {
+  extractDiscoveredTestsFromFile,
+  isTestRepoPath,
+  type RepoTestFrameworkContext,
+} from './repo-test-discovery.parser.js';
 
 interface TreeBlobEntry {
   path: string;
@@ -175,6 +180,7 @@ export class RepoIntelligenceService {
     repositoryId: string;
     userId?: string | null;
     mode?: 'full' | 'incremental';
+    branch?: string | null;
     beforeSha?: string | null;
     afterSha?: string | null;
     explicitToken?: string | null;
@@ -232,6 +238,8 @@ export class RepoIntelligenceService {
         });
       }
 
+      const targetBranch = params.branch?.trim() || defaultBranch;
+
       let headSha = params.afterSha?.trim() || '';
       if (!headSha && branchHeadRes.response.ok) {
         const brJson = (await branchHeadRes.response.json()) as {
@@ -276,6 +284,7 @@ export class RepoIntelligenceService {
       // 2. Determine files to index (Incremental Compare vs Full Tree)
       const previousSha = params.beforeSha || repo.indexedCommitSha;
       let usedIncremental = false;
+      let treeScanOk = false;
       const changedBlobs: TreeBlobEntry[] = [];
       const removedPaths: string[] = [];
       let allKnownPaths = new Set<string>();
@@ -325,6 +334,7 @@ export class RepoIntelligenceService {
           { explicitToken: params.explicitToken },
         );
         if (treeAttempt.response.ok) {
+          treeScanOk = true;
           const treeJson = (await treeAttempt.response.json()) as {
             sha?: string;
             tree?: { path: string; type: string; sha: string; size?: number }[];
@@ -433,6 +443,7 @@ export class RepoIntelligenceService {
       const pendingChunks: PreparedEmbeddingChunk[] = [];
       const changedSourcePaths = new Set<string>();
       const updatedDocPaths = new Set<string>();
+      const parsedTestContents = new Map<string, string>();
 
       // Process Layer 2 (AST) + Layer 3 (Markdown) for modified/added files
       for (let i = 0; i < filesToParse.length; i += 8) {
@@ -462,6 +473,9 @@ export class RepoIntelligenceService {
           ) {
             if (blob.fileType === 'SOURCE') {
               changedSourcePaths.add(blob.path);
+            }
+            if (blob.fileType === 'TEST') {
+              parsedTestContents.set(blob.path, content);
             }
             const parsed = parseCodeFile(blob.path, content);
 
@@ -654,13 +668,31 @@ export class RepoIntelligenceService {
         }
       }
 
-      await this.syncTestProfile(
+      const frameworkContext = await this.syncTestProfile(
         repo.id,
         repo.projectId,
         effectiveUserId,
         activeFiles,
         params.explicitToken,
       );
+
+      if (frameworkContext) {
+        await this.syncDiscoveredTests({
+          repositoryId: repo.id,
+          projectId: repo.projectId,
+          userId: effectiveUserId,
+          owner: repo.owner,
+          repoName: repo.repo,
+          branch: targetBranch,
+          commitSha: headSha || 'HEAD',
+          activeFiles,
+          changedTestContents: parsedTestContents,
+          removedPaths,
+          isCompleteScan: treeScanOk && !usedIncremental,
+          frameworkContext,
+          explicitToken: params.explicitToken,
+        });
+      }
 
       const now = new Date();
       await this.prisma.repositoryConnection.update({
@@ -1109,6 +1141,402 @@ export class RepoIntelligenceService {
         setupInstructions: defaultSetup || null,
       },
     });
+
+    return {
+      dependencies: {
+        ...dependenciesJson.dependencies,
+        ...dependenciesJson.devDependencies,
+      },
+      configFiles,
+      scripts: scriptsJson,
+    } satisfies RepoTestFrameworkContext;
+  }
+
+  /**
+   * Lightweight branch-only test discovery for non-default branch pushes so
+   * feature branch test changes are tracked without altering main code index.
+   */
+  async syncBranchDiscoveredTests(params: {
+    repositoryId: string;
+    userId?: string | null;
+    branch: string;
+    afterSha?: string | null;
+    explicitToken?: string | null;
+  }) {
+    const repo = await this.prisma.repositoryConnection.findUnique({
+      where: { id: params.repositoryId },
+      include: {
+        project: { select: { ownerId: true } },
+        testProfile: true,
+      },
+    });
+    if (!repo) return { processedFiles: 0, discoveredTests: 0 };
+
+    const userId = params.userId || repo.project.ownerId || '';
+    const ref = params.afterSha?.trim() || params.branch;
+    const base = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
+    const treeAttempt = await this.githubService.fetchGitHubApi(
+      userId,
+      `${base}/git/trees/${encodeURIComponent(ref)}?recursive=1`,
+      { explicitToken: params.explicitToken },
+    );
+    if (!treeAttempt.response.ok) {
+      return { processedFiles: 0, discoveredTests: 0 };
+    }
+
+    const treeJson = (await treeAttempt.response.json()) as {
+      sha?: string;
+      tree?: { path: string; type: string; sha: string; size?: number }[];
+    };
+    const commitSha = params.afterSha?.trim() || treeJson.sha || 'HEAD';
+    const testPaths = (treeJson.tree ?? [])
+      .filter(
+        (n) =>
+          n.type === 'blob' &&
+          !shouldIgnoreRepoPath(n.path, n.size ?? 0) &&
+          isTestRepoPath(n.path),
+      )
+      .map((n) => n.path)
+      .slice(0, 80);
+
+    const activeTestFiles = testPaths.map((p) => ({
+      id: p,
+      path: p,
+      fileType: 'TEST' as RepoFileType,
+    }));
+
+    const depsJson = (repo.testProfile?.dependenciesJson as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    } | null) ?? { dependencies: {}, devDependencies: {} };
+
+    const frameworkContext: RepoTestFrameworkContext = {
+      dependencies: {
+        ...(depsJson.dependencies ?? {}),
+        ...(depsJson.devDependencies ?? {}),
+      },
+      configFiles: repo.testProfile?.configFiles ?? [],
+      scripts: (repo.testProfile?.scriptsJson as Record<string, string> | null) ?? {},
+    };
+
+    const contentsMap = new Map<string, string>();
+    for (let i = 0; i < testPaths.length; i += 8) {
+      const batch = testPaths.slice(i, i + 8);
+      const fetched = await Promise.all(
+        batch.map((filePath) =>
+          this.githubService.fetchRawRepoFile(
+            userId,
+            repo.owner,
+            repo.repo,
+            `${filePath}?ref=${encodeURIComponent(ref)}`,
+            params.explicitToken,
+          ).catch(() =>
+            this.githubService.fetchRawRepoFile(
+              userId,
+              repo.owner,
+              repo.repo,
+              filePath,
+              params.explicitToken,
+            ),
+          ),
+        ),
+      );
+      batch.forEach((p, idx) => {
+        if (fetched[idx]) contentsMap.set(p, fetched[idx]!);
+      });
+    }
+
+    const count = await this.syncDiscoveredTests({
+      repositoryId: repo.id,
+      projectId: repo.projectId,
+      userId,
+      owner: repo.owner,
+      repoName: repo.repo,
+      branch: params.branch,
+      commitSha,
+      activeFiles: activeTestFiles,
+      changedTestContents: contentsMap,
+      removedPaths: [],
+      isCompleteScan: true,
+      frameworkContext,
+      explicitToken: params.explicitToken,
+    });
+
+    return { processedFiles: contentsMap.size, discoveredTests: count };
+  }
+
+  private async syncDiscoveredTests(params: {
+    repositoryId: string;
+    projectId: string;
+    userId: string;
+    owner: string;
+    repoName: string;
+    branch: string;
+    commitSha: string;
+    activeFiles: Array<{ id: string; path: string; fileType: RepoFileType }>;
+    changedTestContents: Map<string, string>;
+    removedPaths: string[];
+    isCompleteScan: boolean;
+    frameworkContext: RepoTestFrameworkContext;
+    explicitToken?: string | null;
+  }): Promise<number> {
+    const activeTestFiles = params.activeFiles.filter((f) => f.fileType === 'TEST');
+    const activeTestPathSet = new Set(activeTestFiles.map((f) => f.path));
+
+    if (params.removedPaths.length > 0) {
+      await this.prisma.discoveredTestCaseVersion.updateMany({
+        where: {
+          repositoryId: params.repositoryId,
+          branch: params.branch,
+          isLatestOnBranch: true,
+          filePath: { in: params.removedPaths },
+        },
+        data: { isDeletedInBranch: true },
+      });
+    }
+
+    const existingBranchVersionsCount =
+      await this.prisma.discoveredTestCaseVersion.count({
+        where: {
+          repositoryId: params.repositoryId,
+          branch: params.branch,
+          isLatestOnBranch: true,
+          isDeletedInBranch: false,
+        },
+      });
+
+    // Backfill all active test files if this branch has not been discovered yet
+    const contentsToParse = new Map(params.changedTestContents);
+    if (existingBranchVersionsCount === 0 && activeTestFiles.length > 0) {
+      const missingPaths = activeTestFiles
+        .map((f) => f.path)
+        .filter((p) => !contentsToParse.has(p))
+        .slice(0, 80);
+
+      for (let i = 0; i < missingPaths.length; i += 8) {
+        const batch = missingPaths.slice(i, i + 8);
+        const contents = await Promise.all(
+          batch.map((filePath) =>
+            this.githubService.fetchRawRepoFile(
+              params.userId,
+              params.owner,
+              params.repoName,
+              filePath,
+              params.explicitToken,
+            ),
+          ),
+        );
+        batch.forEach((p, idx) => {
+          if (contents[idx]) contentsToParse.set(p, contents[idx]!);
+        });
+      }
+    }
+
+    if (contentsToParse.size === 0 && !params.isCompleteScan) {
+      return 0;
+    }
+
+    const existingCanonicals = await this.prisma.discoveredTestCase.findMany({
+      where: { repositoryId: params.repositoryId },
+      select: {
+        id: true,
+        externalKey: true,
+        currentTitle: true,
+        currentFilePath: true,
+        currentSuitePath: true,
+      },
+    });
+    const canonicalByKey = new Map(
+      existingCanonicals.map((c) => [c.externalKey, c]),
+    );
+
+    let discoveredCount = 0;
+    const now = new Date();
+
+    for (const [filePath, content] of contentsToParse.entries()) {
+      const extraction = extractDiscoveredTestsFromFile({
+        filePath,
+        content,
+        context: params.frameworkContext,
+      });
+
+      const currentFileVersions =
+        await this.prisma.discoveredTestCaseVersion.findMany({
+          where: {
+            repositoryId: params.repositoryId,
+            branch: params.branch,
+            filePath,
+            isLatestOnBranch: true,
+            isDeletedInBranch: false,
+          },
+          select: {
+            id: true,
+            discoveredTestCaseId: true,
+            title: true,
+            suitePath: true,
+          },
+        });
+
+      const extractedKeys = new Set(extraction.tests.map((t) => t.fingerprint));
+      const matchedTestIdsInFile = new Set<string>();
+
+      for (const item of extraction.tests) {
+        let canonical = canonicalByKey.get(item.fingerprint);
+
+        // Identity reconciliation for minor renames inside same file + suite when unmatched
+        if (!canonical) {
+          const suiteJoined = item.suitePath.join(' > ');
+          const unmatchedSameSuite = currentFileVersions.filter(
+            (v) =>
+              v.suitePath.join(' > ') === suiteJoined &&
+              !matchedTestIdsInFile.has(v.discoveredTestCaseId),
+          );
+          if (unmatchedSameSuite.length === 1) {
+            const candidate = existingCanonicals.find(
+              (c) => c.id === unmatchedSameSuite[0].discoveredTestCaseId,
+            );
+            if (candidate && !extractedKeys.has(candidate.externalKey)) {
+              canonical = candidate;
+            }
+          }
+        }
+
+        if (!canonical) {
+          const created = await this.prisma.discoveredTestCase.create({
+            data: {
+              projectId: params.projectId,
+              repositoryId: params.repositoryId,
+              externalKey: item.fingerprint,
+              currentTitle: item.title,
+              currentFilePath: filePath,
+              currentSuitePath: item.suitePath,
+              fullTitle: item.fullTitle,
+              framework: item.framework,
+              frameworkConfidence: item.frameworkConfidence,
+              testCategory: item.testCategory,
+              currentModifier: item.modifier,
+              currentLineNumber: item.lineNumber,
+              currentEndLine: item.endLine,
+              lastSeenBranch: params.branch,
+              lastSeenCommitSha: params.commitSha || null,
+              isParameterized: item.isParameterized,
+              lastDiscoveredAt: now,
+            },
+            select: {
+              id: true,
+              externalKey: true,
+              currentTitle: true,
+              currentFilePath: true,
+              currentSuitePath: true,
+            },
+          });
+          canonical = created;
+          canonicalByKey.set(item.fingerprint, created);
+        } else {
+          await this.prisma.discoveredTestCase.update({
+            where: { id: canonical.id },
+            data: {
+              currentTitle: item.title,
+              currentFilePath: filePath,
+              currentSuitePath: item.suitePath,
+              fullTitle: item.fullTitle,
+              framework: item.framework,
+              frameworkConfidence: item.frameworkConfidence,
+              testCategory: item.testCategory,
+              currentModifier: item.modifier,
+              currentLineNumber: item.lineNumber,
+              currentEndLine: item.endLine,
+              lastSeenBranch: params.branch,
+              lastSeenCommitSha: params.commitSha || null,
+              isParameterized: item.isParameterized,
+              lastDiscoveredAt: now,
+            },
+          });
+        }
+
+        matchedTestIdsInFile.add(canonical.id);
+
+        await this.prisma.discoveredTestCaseVersion.updateMany({
+          where: {
+            discoveredTestCaseId: canonical.id,
+            branch: params.branch,
+            isLatestOnBranch: true,
+          },
+          data: { isLatestOnBranch: false },
+        });
+
+        await this.prisma.discoveredTestCaseVersion.upsert({
+          where: {
+            discoveredTestCaseId_branch_commitSha: {
+              discoveredTestCaseId: canonical.id,
+              branch: params.branch,
+              commitSha: params.commitSha || 'HEAD',
+            },
+          },
+          update: {
+            title: item.title,
+            filePath,
+            suitePath: item.suitePath,
+            fullTitle: item.fullTitle,
+            framework: item.framework,
+            testCategory: item.testCategory,
+            lineNumber: item.lineNumber,
+            endLine: item.endLine,
+            modifier: item.modifier,
+            isLatestOnBranch: true,
+            isDeletedInBranch: false,
+            discoveredAt: now,
+          },
+          create: {
+            discoveredTestCaseId: canonical.id,
+            repositoryId: params.repositoryId,
+            branch: params.branch,
+            commitSha: params.commitSha || 'HEAD',
+            title: item.title,
+            filePath,
+            suitePath: item.suitePath,
+            fullTitle: item.fullTitle,
+            framework: item.framework,
+            testCategory: item.testCategory,
+            lineNumber: item.lineNumber,
+            endLine: item.endLine,
+            modifier: item.modifier,
+            isLatestOnBranch: true,
+            isDeletedInBranch: false,
+            discoveredAt: now,
+          },
+        });
+
+        discoveredCount += 1;
+      }
+
+      // Mark disappeared tests inside this file on THIS branch only
+      const disappearedIds = currentFileVersions
+        .filter((v) => !matchedTestIdsInFile.has(v.discoveredTestCaseId))
+        .map((v) => v.id);
+      if (disappearedIds.length > 0) {
+        await this.prisma.discoveredTestCaseVersion.updateMany({
+          where: { id: { in: disappearedIds } },
+          data: { isDeletedInBranch: true },
+        });
+      }
+    }
+
+    // Only mark deleted files in this branch after a verified complete tree scan
+    if (params.isCompleteScan && activeTestPathSet.size > 0) {
+      await this.prisma.discoveredTestCaseVersion.updateMany({
+        where: {
+          repositoryId: params.repositoryId,
+          branch: params.branch,
+          isLatestOnBranch: true,
+          isDeletedInBranch: false,
+          filePath: { notIn: Array.from(activeTestPathSet) },
+        },
+        data: { isDeletedInBranch: true },
+      });
+    }
+
+    return discoveredCount;
   }
 
   private async syncPullRequestDetails(

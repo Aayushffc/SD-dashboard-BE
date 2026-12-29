@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../../database/prisma.service.js';
 import type {
+  AzureAuthSource,
   AzureConnectDto,
   AzureDiscoverDto,
 } from './dto/azure-devops.dto.js';
@@ -169,6 +170,7 @@ export class AzureDevopsService {
   private async getAuthCandidates(
     userId: string,
     explicitPat?: string | null,
+    authSource: AzureAuthSource = 'auto',
   ): Promise<AzureAuthCandidate[]> {
     const candidates: AzureAuthCandidate[] = [];
     const seen = new Set<string>();
@@ -189,32 +191,36 @@ export class AzureDevopsService {
       push('explicit-pat', this.patAuthHeader(pat), pat);
     }
 
-    const oauthAccounts = await this.prisma.account.findMany({
-      where: {
-        userId,
-        provider: { in: [AZURE_OAUTH_PROVIDER, 'microsoft-entra-id'] },
-        access_token: { not: null },
-      },
-      orderBy: { updatedAt: 'desc' },
-      select: {
-        provider: true,
-        providerAccountId: true,
-        access_token: true,
-        refresh_token: true,
-        expires_at: true,
-      },
-    });
+    if (authSource !== 'env-pat') {
+      const oauthAccounts = await this.prisma.account.findMany({
+        where: {
+          userId,
+          provider: { in: [AZURE_OAUTH_PROVIDER, 'microsoft-entra-id'] },
+          access_token: { not: null },
+        },
+        orderBy: { updatedAt: 'desc' },
+        select: {
+          provider: true,
+          providerAccountId: true,
+          access_token: true,
+          refresh_token: true,
+          expires_at: true,
+        },
+      });
 
-    for (const acc of oauthAccounts) {
-      const freshToken = await this.refreshAccountTokenIfNeeded(acc);
-      if (freshToken) {
-        push('oauth', `Bearer ${freshToken}`, freshToken);
+      for (const acc of oauthAccounts) {
+        const freshToken = await this.refreshAccountTokenIfNeeded(acc);
+        if (freshToken) {
+          push('oauth', `Bearer ${freshToken}`, freshToken);
+        }
       }
     }
 
-    const envPat = this.configService.get<string>('integrations.azureDevOpsPat')?.trim();
-    if (envPat) {
-      push('env-pat', this.patAuthHeader(envPat), envPat);
+    if (authSource !== 'oauth') {
+      const envPat = this.configService.get<string>('integrations.azureDevOpsPat')?.trim();
+      if (envPat) {
+        push('env-pat', this.patAuthHeader(envPat), envPat);
+      }
     }
 
     return candidates;
@@ -228,10 +234,26 @@ export class AzureDevopsService {
       headers?: Record<string, string>;
       body?: string;
       explicitPat?: string | null;
+      authSource?: AzureAuthSource;
     } = {},
   ): Promise<{ response: Response; authHeaderUsed: string | null }> {
-    const candidates = await this.getAuthCandidates(userId, options.explicitPat);
+    const authSource = options.authSource ?? 'auto';
+    const candidates = await this.getAuthCandidates(
+      userId,
+      options.explicitPat,
+      authSource,
+    );
     if (candidates.length === 0) {
+      if (authSource === 'env-pat') {
+        throw new BadRequestException(
+          'App PAT (AZURE_DEVOPS_PAT) is not configured on the backend.',
+        );
+      }
+      if (authSource === 'oauth') {
+        throw new BadRequestException(
+          'No Azure OAuth account is connected. Connect Azure Auth or switch to App PAT (.env).',
+        );
+      }
       throw new BadRequestException(
         'Connect Azure Auth (OAuth), provide an Azure DevOps PAT, or set AZURE_DEVOPS_PAT on the backend.',
       );
@@ -616,6 +638,7 @@ export class AzureDevopsService {
     const url = `https://dev.azure.com/${encodeURIComponent(org)}/_apis/projects?api-version=7.1&$top=100`;
     const { response: res } = await this.fetchWithAuthFallback(userId, url, {
       explicitPat: dto.pat,
+      authSource: dto.authSource,
     });
 
     const json = await this.parseAzureJson<{
@@ -681,8 +704,22 @@ export class AzureDevopsService {
       create: { projectId: hubProject.id, organization, azureProject },
     });
 
-    const candidates = await this.getAuthCandidates(userId, dto.pat);
+    const candidates = await this.getAuthCandidates(
+      userId,
+      dto.pat,
+      dto.authSource,
+    );
     if (candidates.length === 0) {
+      if (dto.authSource === 'env-pat') {
+        throw new BadRequestException(
+          'App PAT (AZURE_DEVOPS_PAT) is not configured on the backend.',
+        );
+      }
+      if (dto.authSource === 'oauth') {
+        throw new BadRequestException(
+          'No Azure OAuth account is connected. Connect Azure Auth or switch to App PAT (.env).',
+        );
+      }
       return {
         syncedCount: 0,
         reposCount: 0,
@@ -711,6 +748,7 @@ export class AzureDevopsService {
             'SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project ORDER BY [System.ChangedDate] DESC',
         }),
         explicitPat: dto.pat,
+        authSource: dto.authSource,
       },
     );
 

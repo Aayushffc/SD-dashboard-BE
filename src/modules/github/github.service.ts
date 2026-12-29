@@ -2303,15 +2303,28 @@ export class GithubService {
       }
       const ref = typeof params.payload.ref === 'string' ? params.payload.ref : '';
       const branch = ref.replace(/^refs\/heads\//, '');
-      if (branch && branch !== repo.defaultBranch) {
-        return { ignored: true, reason: `Push to non-default branch ${branch} ignored for index` };
-      }
       const beforeSha = typeof params.payload.before === 'string' ? params.payload.before : null;
       const afterSha = typeof params.payload.after === 'string' ? params.payload.after : null;
+      if (branch && branch !== repo.defaultBranch) {
+        const branchResult = await repoIntelligence.syncBranchDiscoveredTests({
+          repositoryId: repo.id,
+          userId: repo.project.ownerId,
+          branch,
+          afterSha,
+        });
+        return {
+          processed: true,
+          event: 'push',
+          branch,
+          branchTestDiscoveryOnly: true,
+          ...branchResult,
+        };
+      }
       const result = await repoIntelligence.indexRepository({
         repositoryId: repo.id,
         userId: repo.project.ownerId,
         mode: 'incremental',
+        branch: branch || repo.defaultBranch,
         beforeSha,
         afterSha,
       });

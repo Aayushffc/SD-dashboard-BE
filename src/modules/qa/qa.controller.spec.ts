@@ -7,6 +7,10 @@ describe('QaController', () => {
 
   const mockQaService = {
     getWorkspace: vi.fn(),
+    listDiscoveredTests: vi.fn(),
+    promoteDiscoveredTests: vi.fn(),
+    linkDiscoveredTest: vi.fn(),
+    unlinkDiscoveredTest: vi.fn(),
     updateTestProfile: vi.fn(),
     createSuite: vi.fn(),
     updateSuite: vi.fn(),
@@ -18,6 +22,8 @@ describe('QaController', () => {
     recordManualRun: vi.fn(),
     triggerCiTestRun: vi.fn(),
     syncCiTestRun: vi.fn(),
+    getGithubWorkflowRunResults: vi.fn(),
+    ingestGithubWorkflowRun: vi.fn(),
     createDefect: vi.fn(),
     updateDefect: vi.fn(),
     pushDefectToTracker: vi.fn(),
@@ -93,5 +99,33 @@ describe('QaController', () => {
     expect(mockQaService.updateReleaseQaSignOff).toHaveBeenCalledWith('rel1', {
       qaSignOffStatus: 'PASSED',
     });
+  });
+
+  it('delegates discovered test listing, promotion, and automation mapping', async () => {
+    mockQaService.listDiscoveredTests.mockResolvedValue({ tests: [] });
+    mockQaService.promoteDiscoveredTests.mockResolvedValue({ createdCount: 1 });
+    mockQaService.linkDiscoveredTest.mockResolvedValue({ id: 'm1' });
+    mockQaService.unlinkDiscoveredTest.mockResolvedValue({ deleted: true });
+
+    await expect(controller.listDiscoveredTests('p1', 'r1', 'main')).resolves.toEqual({ tests: [] });
+    await controller.promoteDiscoveredTests(user, { discoveredTestIds: ['dt1'] });
+    await controller.linkDiscoveredTest({ qaTestCaseId: 'tc1', discoveredTestCaseId: 'dt1', mappingType: 'PRIMARY' });
+    await controller.unlinkDiscoveredTest('m1');
+
+    expect(mockQaService.promoteDiscoveredTests).toHaveBeenCalledWith('u1', {
+      discoveredTestIds: ['dt1'],
+    });
+    expect(mockQaService.unlinkDiscoveredTest).toHaveBeenCalledWith('m1');
+  });
+
+  it('delegates GitHub CI run results inspection and ingestion', async () => {
+    mockQaService.getGithubWorkflowRunResults.mockResolvedValue({ ingested: false, run: {} });
+    mockQaService.ingestGithubWorkflowRun.mockResolvedValue({ id: 'run1', status: 'PASSED' });
+
+    await controller.getGithubRunResults(user, 'r1', '99');
+    await controller.ingestGithubRunResults(user, 'r1', '99');
+
+    expect(mockQaService.getGithubWorkflowRunResults).toHaveBeenCalledWith('u1', 'r1', '99');
+    expect(mockQaService.ingestGithubWorkflowRun).toHaveBeenCalledWith('u1', 'r1', '99');
   });
 });
