@@ -104,6 +104,16 @@ export class QaController {
     return this.qaService.syncRepoCiRuns(user.id, repositoryId);
   }
 
+  @RequirePermission('qa:write')
+  @Post('repositories/:repositoryId/detect-tests')
+  @HttpCode(200)
+  detectRepositoryTests(
+    @CurrentUser() user: RequestUser,
+    @Param('repositoryId') repositoryId: string,
+  ) {
+    return this.qaService.detectRepositoryTests(user.id, repositoryId);
+  }
+
   @RequirePermission('workspace:read')
   @Get('repositories/:repositoryId/ci-runs/:githubRunId/results')
   getGithubRunResults(

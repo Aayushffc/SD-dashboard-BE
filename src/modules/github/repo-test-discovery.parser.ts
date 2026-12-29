@@ -80,9 +80,9 @@ export function isTestRepoPath(filePath: string): boolean {
     /\.(spec|test|e2e-spec|e2e-test|integration-spec|integration-test|cy)\.[a-z0-9]+$/i.test(
       base,
     ) ||
+    /(?:Test|Tests|Spec)\.(?:java|kt|cs|swift|php)$/i.test(base) ||
     /(^|\/)test_[^/]+\.py$/i.test(normalized) ||
-    /_test\.py$/i.test(normalized) ||
-    /_test\.go$/i.test(normalized)
+    /_test\.(?:py|go|dart)$/i.test(normalized)
   ) {
     return true;
   }
@@ -92,7 +92,9 @@ export function isTestRepoPath(filePath: string): boolean {
       normalized,
     )
   ) {
-    return /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|py|go)$/i.test(base);
+    return /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|py|go|dart|java|kt|cs|php|rb)$/i.test(
+      base,
+    );
   }
 
   return false;

@@ -11,4 +11,10 @@ export class DashboardController {
   getOverview() {
     return this.dashboardService.getOverview();
   }
+
+  @RequirePermission('settings:manage')
+  @Get('activity')
+  getActivityLogs() {
+    return this.dashboardService.getActivityLogs();
+  }
 }

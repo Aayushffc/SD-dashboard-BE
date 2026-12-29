@@ -13,6 +13,7 @@ describe('QaController', () => {
     triggerCiTestRun: vi.fn(),
     syncCiTestRun: vi.fn(),
     syncRepoCiRuns: vi.fn(),
+    detectRepositoryTests: vi.fn(),
     getGithubWorkflowRunResults: vi.fn(),
     ingestGithubWorkflowRun: vi.fn(),
     createTrackerIssueFromResult: vi.fn(),
@@ -51,16 +52,19 @@ describe('QaController', () => {
     mockQaService.triggerCiTestRun.mockResolvedValue({ id: 'r2' });
     mockQaService.syncCiTestRun.mockResolvedValue({ id: 'r2', status: 'PASSED' });
     mockQaService.syncRepoCiRuns.mockResolvedValue({ syncedCount: 2, runs: [] });
+    mockQaService.detectRepositoryTests.mockResolvedValue({ discoveredCount: 6 });
     mockQaService.createTrackerIssueFromResult.mockResolvedValue({ id: 'res1', externalIssueLabel: 'GH#7' });
     mockQaService.updateReleaseQaSignOff.mockResolvedValue({ id: 'rel1', qaSignOffStatus: 'PASSED' });
 
     await controller.triggerCiTestRun(user, { projectId: 'p1', repositoryId: 'repo1' } as never);
     await controller.syncCiTestRun(user, 'r2');
     await controller.syncRepoCiRuns(user, 'repo1');
+    await controller.detectRepositoryTests(user, 'repo1');
     await controller.createIssueFromResult(user, 'res1', { target: 'GITHUB' });
     await controller.updateReleaseQaSignOff('rel1', { qaSignOffStatus: 'PASSED' });
 
     expect(mockQaService.syncRepoCiRuns).toHaveBeenCalledWith('u1', 'repo1');
+    expect(mockQaService.detectRepositoryTests).toHaveBeenCalledWith('u1', 'repo1');
     expect(mockQaService.createTrackerIssueFromResult).toHaveBeenCalledWith('u1', 'res1', {
       target: 'GITHUB',
     });

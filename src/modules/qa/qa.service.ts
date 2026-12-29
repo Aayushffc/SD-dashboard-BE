@@ -663,6 +663,10 @@ ${recentCommits.map((c) => `${c.sha.slice(0, 7)}: ${c.message.split('\n')[0]}`).
     return { syncedCount: ingestedRuns.length, runs: ingestedRuns };
   }
 
+  async detectRepositoryTests(userId: string, repositoryId: string) {
+    return this.repoIntelligence.detectRepositoryTests(userId, repositoryId);
+  }
+
   async getGithubWorkflowRunResults(
     userId: string,
     repositoryId: string,

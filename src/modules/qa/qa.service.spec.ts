@@ -38,6 +38,7 @@ describe('QaService', () => {
 
   const mockRepoIntelligence = {
     searchProjectContext: vi.fn().mockResolvedValue([]),
+    detectRepositoryTests: vi.fn(),
   };
 
   const mockAzureDevopsService = {
@@ -210,5 +211,21 @@ describe('QaService', () => {
     const ingested = await service.ingestGithubWorkflowRun('u1', 'r1', '99');
     expect(ingested?.status).toBe('PASSED');
     expect(mockPrisma.qaTestRun.create).toHaveBeenCalled();
+  });
+
+  it('delegates explicit repository test detection to RepoIntelligenceService', async () => {
+    mockRepoIntelligence.detectRepositoryTests.mockResolvedValueOnce({
+      repositoryId: 'r1',
+      fullName: 'org/app',
+      branch: 'main',
+      testFilesCount: 3,
+      discoveredCount: 11,
+      frameworks: ['Vitest'],
+      packageManager: 'npm',
+    });
+
+    const res = await service.detectRepositoryTests('u1', 'r1');
+    expect(res.discoveredCount).toBe(11);
+    expect(mockRepoIntelligence.detectRepositoryTests).toHaveBeenCalledWith('u1', 'r1');
   });
 });

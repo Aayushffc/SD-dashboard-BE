@@ -1219,15 +1219,17 @@ export class GithubService {
     repo: string,
     filePath: string,
     explicitToken?: string | null,
+    ref?: string | null,
   ): Promise<string | null> {
     const encoded = filePath
       .split('/')
       .map((seg) => encodeURIComponent(seg))
       .join('/');
+    const query = ref ? `?ref=${encodeURIComponent(ref)}` : '';
 
     const { response } = await this.fetchWithTokenFallback(
       userId,
-      `https://api.github.com/repos/${owner}/${repo}/contents/${encoded}`,
+      `https://api.github.com/repos/${owner}/${repo}/contents/${encoded}${query}`,
       {
         headers: { Accept: 'application/vnd.github.raw+json' },
         explicitToken,

@@ -1153,6 +1153,162 @@ export class RepoIntelligenceService {
   }
 
   /**
+   * Explicit on-demand test detection scan for a connected repository:
+   * scans the full default branch tree for test/config/workflow files without
+   * being capped by general source-file limits, refreshes RepoTestProfile,
+   * and populates DiscoveredTestCase + DiscoveredTestCaseVersion.
+   */
+  async detectRepositoryTests(userId: string, repositoryId: string) {
+    const repo = await this.prisma.repositoryConnection.findUnique({
+      where: { id: repositoryId },
+      include: { project: { select: { id: true, ownerId: true } } },
+    });
+    if (!repo) {
+      throw new NotFoundException('Connected repository not found.');
+    }
+
+    const effectiveUserId = userId || repo.project.ownerId || '';
+    const base = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
+    const branch = repo.defaultBranch || 'main';
+
+    const treeAttempt = await this.githubService.fetchGitHubApi(
+      effectiveUserId,
+      `${base}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
+    );
+    if (!treeAttempt.response.ok) {
+      throw new NotFoundException(
+        `Unable to read GitHub file tree for ${repo.fullName} (${branch}).`,
+      );
+    }
+
+    const treeJson = (await treeAttempt.response.json()) as {
+      sha?: string;
+      tree?: { path: string; type: string; sha: string; size?: number }[];
+    };
+    const commitSha = treeJson.sha || repo.indexedCommitSha || 'HEAD';
+
+    const relevantBlobs = (treeJson.tree ?? [])
+      .filter(
+        (n) =>
+          n.type === 'blob' && !shouldIgnoreRepoPath(n.path, n.size ?? 0),
+      )
+      .map((n) => ({
+        path: n.path,
+        sha: n.sha,
+        size: n.size ?? 0,
+        fileType: classifyRepoFile(n.path),
+        extension: getFileExtension(n.path),
+      }))
+      .filter(
+        (b) =>
+          b.fileType === 'TEST' ||
+          b.fileType === 'CONFIG' ||
+          b.fileType === 'WORKFLOW',
+      );
+
+    for (let i = 0; i < relevantBlobs.length; i += 15) {
+      const batch = relevantBlobs.slice(i, i + 15);
+      await Promise.all(
+        batch.map((blob) =>
+          this.prisma.repoIndexedFile.upsert({
+            where: {
+              repositoryId_path: { repositoryId: repo.id, path: blob.path },
+            },
+            update: {
+              extension: blob.extension,
+              fileType: blob.fileType,
+              sha: blob.sha,
+              sizeBytes: blob.size,
+              lastCommitSha: commitSha,
+              isDeleted: false,
+            },
+            create: {
+              repositoryId: repo.id,
+              projectId: repo.projectId,
+              path: blob.path,
+              extension: blob.extension,
+              fileType: blob.fileType,
+              sha: blob.sha,
+              sizeBytes: blob.size,
+              lastCommitSha: commitSha,
+              isDeleted: false,
+            },
+          }),
+        ),
+      );
+    }
+
+    const activeFiles = await this.prisma.repoIndexedFile.findMany({
+      where: { repositoryId: repo.id, isDeleted: false },
+      select: { id: true, path: true, fileType: true },
+    });
+
+    const frameworkContext = await this.syncTestProfile(
+      repo.id,
+      repo.projectId,
+      effectiveUserId,
+      activeFiles,
+    );
+
+    const testPaths = relevantBlobs
+      .filter((b) => b.fileType === 'TEST')
+      .map((b) => b.path)
+      .slice(0, 120);
+
+    const contentsMap = new Map<string, string>();
+    for (let i = 0; i < testPaths.length; i += 8) {
+      const batch = testPaths.slice(i, i + 8);
+      const fetched = await Promise.all(
+        batch.map((filePath) =>
+          this.githubService.fetchRawRepoFile(
+            effectiveUserId,
+            repo.owner,
+            repo.repo,
+            filePath,
+            undefined,
+            branch,
+          ),
+        ),
+      );
+      batch.forEach((p, idx) => {
+        if (fetched[idx]) contentsMap.set(p, fetched[idx]!);
+      });
+    }
+
+    const discoveredCount = frameworkContext
+      ? await this.syncDiscoveredTests({
+          repositoryId: repo.id,
+          projectId: repo.projectId,
+          userId: effectiveUserId,
+          owner: repo.owner,
+          repoName: repo.repo,
+          branch,
+          commitSha,
+          activeFiles,
+          changedTestContents: contentsMap,
+          removedPaths: [],
+          isCompleteScan: true,
+          frameworkContext,
+        })
+      : 0;
+
+    const profile = await this.prisma.repoTestProfile.findUnique({
+      where: { repositoryId: repo.id },
+      select: { frameworks: true, packageManager: true },
+    });
+
+    return {
+      repositoryId: repo.id,
+      fullName: repo.fullName,
+      branch,
+      testFilesCount: testPaths.length,
+      discoveredCount,
+      frameworks: profile?.frameworks ?? [],
+      packageManager: profile?.packageManager ?? null,
+    };
+  }
+
+  /**
    * Lightweight branch-only test discovery for non-default branch pushes so
    * feature branch test changes are tracked without altering main code index.
    */
@@ -1228,16 +1384,9 @@ export class RepoIntelligenceService {
             userId,
             repo.owner,
             repo.repo,
-            `${filePath}?ref=${encodeURIComponent(ref)}`,
+            filePath,
             params.explicitToken,
-          ).catch(() =>
-            this.githubService.fetchRawRepoFile(
-              userId,
-              repo.owner,
-              repo.repo,
-              filePath,
-              params.explicitToken,
-            ),
+            ref,
           ),
         ),
       );

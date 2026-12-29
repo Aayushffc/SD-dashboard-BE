@@ -31,7 +31,6 @@ describe('DashboardService', () => {
     mockPrisma.azureWorkItem.count.mockResolvedValue(15);
     mockPrisma.document.count.mockResolvedValue(6);
     mockPrisma.projectRelease.findMany.mockResolvedValue([]);
-    mockPrisma.activityLog.findMany.mockResolvedValue([{ id: 'act1', action: 'DELIVERY_SENT' }]);
 
     const result = await service.getOverview();
 
@@ -43,19 +42,13 @@ describe('DashboardService', () => {
       docCount: 6,
       projectReleasesCount: 0,
     });
-    expect(result.recentActivity).toHaveLength(1);
   });
 
-  it('handles an empty dashboard', async () => {
-    mockPrisma.project.findMany.mockResolvedValue([]);
-    mockPrisma.repositoryConnection.count.mockResolvedValue(0);
-    mockPrisma.gitHubWorkflowRun.findMany.mockResolvedValue([]);
-    mockPrisma.azureWorkItem.count.mockResolvedValue(0);
-    mockPrisma.document.count.mockResolvedValue(0);
-    mockPrisma.projectRelease.findMany.mockResolvedValue([]);
-    mockPrisma.activityLog.findMany.mockResolvedValue([]);
+  it('returns admin activity logs ordered by latest', async () => {
+    mockPrisma.activityLog.findMany.mockResolvedValue([{ id: 'act1', action: 'DELIVERY_SENT' }]);
 
-    const result = await service.getOverview();
-    expect(result.recentActivity).toEqual([]);
+    const result = await service.getActivityLogs();
+    expect(result.activities).toHaveLength(1);
+    expect(mockPrisma.activityLog.findMany).toHaveBeenCalled();
   });
 });

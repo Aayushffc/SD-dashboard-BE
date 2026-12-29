@@ -494,6 +494,16 @@ export function buildOpenApiDocument() {
           },
         },
       },
+      '/api/dashboard/activity': {
+        get: {
+          tags: ['Dashboard'],
+          summary: 'List workspace activity log entries (Admin only)',
+          responses: {
+            '200': jsonResponse('Workspace activity logs', { activities: [] }),
+            '403': error401,
+          },
+        },
+      },
       '/api/projects': {
         get: {
           tags: ['Projects'],
@@ -1571,6 +1581,14 @@ export function buildOpenApiDocument() {
           summary: 'Sync and ingest the latest GitHub Actions CI runs and test reports for a repository',
           parameters: [{ name: 'repositoryId', in: 'path', required: true, schema: { type: 'string' } }],
           responses: { '200': jsonResponse('Synced CI runs', { syncedCount: 2 }) },
+        },
+      },
+      '/api/qa/repositories/{repositoryId}/detect-tests': {
+        post: {
+          tags: ['Testing & QA'],
+          summary: 'Scan repository Git tree to detect test frameworks, profiles, and individual test cases',
+          parameters: [{ name: 'repositoryId', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Detected tests', { discoveredCount: 12, testFilesCount: 4 }) },
         },
       },
       '/api/qa/results/{resultId}/create-issue': {
