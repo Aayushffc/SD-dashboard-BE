@@ -168,4 +168,74 @@ describe('AiService', () => {
       } as never),
     ).rejects.toThrow(BadRequestException);
   });
+
+  it('analyzes a client brief and returns requested vs recommended tech stack and requirements', async () => {
+    mockConfigService.get.mockImplementation((key: string) => {
+      if (key === 'integrations.groqApiKey') return 'gsk-test';
+      if (key === 'integrations.groqModel') return 'openai/gpt-oss-120b';
+      return undefined;
+    });
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  projectTitle: 'Client Portal MVP',
+                  summary: 'Subscription client portal with Stripe billing.',
+                  providedTechStack: ['Next.js', 'Stripe'],
+                  recommendedTechStack: [
+                    {
+                      category: 'Frontend',
+                      technology: 'Next.js',
+                      status: 'requested',
+                      reason: 'Explicitly requested by the client.',
+                    },
+                    {
+                      category: 'Database',
+                      technology: 'PostgreSQL + Prisma',
+                      status: 'recommended',
+                      reason: 'Reliable relational store for billing and tenant data.',
+                    },
+                  ],
+                  coreRequirements: [
+                    {
+                      title: 'Subscription Billing',
+                      category: 'Payments',
+                      priority: 'Must-Have',
+                      details: 'Integrate Stripe Checkout and customer portal webhooks.',
+                    },
+                  ],
+                  integrationsAndInfra: ['Stripe Webhooks', 'Resend transactional emails'],
+                  openQuestions: ['Will team members need role-based permissions?'],
+                  deliverySnapshot: {
+                    complexity: 'Medium',
+                    rolesNeeded: ['Full-Stack Engineer', 'QA Engineer'],
+                    mvpNotes: 'Launch billing and auth first before analytics.',
+                  },
+                  markdownSummary: '# Client Portal MVP\n\nSummary here.',
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+
+    const res = await service.analyzeProjectBrief({
+      brief: 'Looking for a Next.js developer to build a client portal with Stripe subscriptions.',
+      clientContext: 'Upwork',
+      attachedFiles: [],
+    });
+
+    expect(res.projectTitle).toBe('Client Portal MVP');
+    expect(res.providedTechStack).toEqual(['Next.js', 'Stripe']);
+    expect(res.recommendedTechStack).toHaveLength(2);
+    expect(res.coreRequirements[0].priority).toBe('Must-Have');
+    expect(res.deliverySnapshot.complexity).toBe('Medium');
+    fetchSpy.mockRestore();
+  });
 });

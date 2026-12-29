@@ -5,6 +5,7 @@ import { extractText as extractPdfText } from 'unpdf';
 import { PrismaService } from '../../database/prisma.service.js';
 import { RepoIntelligenceService } from '../github/repo-intelligence.service.js';
 import type {
+  AnalyzeProjectBriefDto,
   GenerateMomDto,
   GenerateTicketsDto,
   LinkAiContextDto,
@@ -1134,6 +1135,226 @@ export class AiService {
       })),
       risksAndBlockers: parsed.risksAndBlockers ?? [],
       markdownBody: parsed.markdownBody ?? parsed.executiveSummary ?? '',
+    };
+  }
+
+  private async callGroqJson<T>(
+    systemPrompt: string,
+    userPrompt: string,
+    errorLabel: string,
+  ): Promise<{ model: string; data: T }> {
+    const groqKey = this.configService.get<string>('integrations.groqApiKey')?.trim();
+    const groqModel =
+      this.configService.get<string>('integrations.groqModel')?.trim() ||
+      'openai/gpt-oss-120b';
+
+    if (!groqKey) {
+      throw new BadRequestException(
+        'GROQ_API_KEY is not configured on the backend server.',
+      );
+    }
+
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${groqKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: groqModel,
+        temperature: 0.2,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new BadRequestException(
+        `Groq API error (${res.status}): ${errText.slice(0, 200) || `Failed ${errorLabel}`}`,
+      );
+    }
+
+    const json = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const rawContent = json.choices?.[0]?.message?.content ?? '';
+    if (!rawContent) {
+      throw new BadRequestException(`Groq returned an empty response for ${errorLabel}.`);
+    }
+
+    try {
+      return {
+        model: groqModel,
+        data: JSON.parse(stripJsonFences(rawContent)) as T,
+      };
+    } catch {
+      throw new BadRequestException(`AI returned invalid JSON for ${errorLabel}.`);
+    }
+  }
+
+  async analyzeProjectBrief(dto: AnalyzeProjectBriefDto) {
+    const project = dto.projectId
+      ? await this.prisma.project.findUnique({
+          where: { id: dto.projectId },
+          include: {
+            repositories: { select: { fullName: true, description: true } },
+            documents: {
+              take: 5,
+              orderBy: { updatedAt: 'desc' },
+              select: { title: true, content: true },
+            },
+          },
+        })
+      : null;
+
+    const projectContextBlock = project
+      ? [
+          `Existing Hub Project: ${project.name} (${project.code})`,
+          project.description ? `Description: ${project.description}` : '',
+          project.techStack ? `Existing Tech Stack: ${project.techStack}` : '',
+          project.repositories.length
+            ? `Repositories: ${project.repositories.map((r) => r.fullName).join(', ')}`
+            : '',
+          project.documents.length
+            ? `Project Docs:\n${project.documents
+                .map((d) => `- ${d.title}: ${d.content.slice(0, 500)}`)
+                .join('\n')}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : 'New / prospective project (no existing Hub project linked).';
+
+    const attachedFiles = dto.attachedFiles ?? [];
+    const perFileBudget =
+      attachedFiles.length > 0
+        ? Math.max(4000, Math.floor(20000 / attachedFiles.length))
+        : 0;
+    const attachedBlock =
+      attachedFiles.length > 0
+        ? attachedFiles
+            .map(
+              (f) =>
+                `--- Attached Spec: ${f.name} ---\n${f.content.slice(0, perFileBudget)}`,
+            )
+            .join('\n\n')
+        : '';
+
+    const combinedBrief = [dto.brief.trim(), attachedBlock]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const systemPrompt = [
+      'You are a Principal Solutions Architect analyzing a client message, Upwork job description, RFP, or project brief.',
+      'Your job is to extract what the client already specified (including any technologies they requested or existing project stack) AND recommend the complete practical tech stack, core requirements, integrations/infrastructure, and clarifying questions needed to deliver the project.',
+      'Be concrete and practical—avoid vague buzzwords. Distinguish clearly between technologies already given/requested ("requested") vs new technologies you recommend ("recommended").',
+      'Return ONLY valid JSON with these exact keys:',
+      '{',
+      '  "projectTitle": string,',
+      '  "summary": string,',
+      '  "providedTechStack": string[],',
+      '  "recommendedTechStack": [{ "category": string, "technology": string, "status": "requested" | "recommended", "reason": string }],',
+      '  "coreRequirements": [{ "title": string, "category": string, "priority": "Must-Have" | "Should-Have" | "Nice-to-Have", "details": string }],',
+      '  "integrationsAndInfra": string[],',
+      '  "openQuestions": string[],',
+      '  "deliverySnapshot": { "complexity": "Low" | "Medium" | "High", "rolesNeeded": string[], "mvpNotes": string },',
+      '  "markdownSummary": string',
+      '}',
+      'Ensure "recommendedTechStack" covers key layers (Frontend, Backend, Database, Auth/Security, Hosting/CI, Testing, plus Payments/AI/Realtime if relevant to the brief).',
+      'Make "markdownSummary" a clean, well-structured Markdown scope & architecture brief suitable for sharing with the team or client.',
+    ].join('\n');
+
+    const userPrompt = [
+      dto.clientContext?.trim() ? `Client / Source: ${dto.clientContext.trim()}` : '',
+      dto.constraints?.trim() ? `Constraints / Goals: ${dto.constraints.trim()}` : '',
+      '=== EXISTING HUB CONTEXT ===',
+      projectContextBlock,
+      '',
+      '=== CLIENT MESSAGE / PROJECT DETAILS ===',
+      combinedBrief,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    type RawBriefResponse = {
+      projectTitle?: string;
+      summary?: string;
+      providedTechStack?: string[];
+      recommendedTechStack?: Array<{
+        category?: string;
+        technology?: string;
+        status?: string;
+        reason?: string;
+      }>;
+      coreRequirements?: Array<{
+        title?: string;
+        category?: string;
+        priority?: string;
+        details?: string;
+      }>;
+      integrationsAndInfra?: string[];
+      openQuestions?: string[];
+      deliverySnapshot?: {
+        complexity?: string;
+        rolesNeeded?: string[];
+        mvpNotes?: string;
+      };
+      markdownSummary?: string;
+    };
+
+    const { model, data: parsed } = await this.callGroqJson<RawBriefResponse>(
+      systemPrompt,
+      userPrompt,
+      'project brief analysis',
+    );
+
+    const rawComplexity = parsed.deliverySnapshot?.complexity?.trim();
+    const complexity: 'Low' | 'Medium' | 'High' =
+      rawComplexity === 'Low' || rawComplexity === 'High' ? rawComplexity : 'Medium';
+
+    const projectTitle =
+      parsed.projectTitle?.trim() ||
+      project?.name ||
+      'Project Scope & Architecture Brief';
+
+    return {
+      model,
+      projectId: project?.id ?? null,
+      projectName: project?.name ?? null,
+      projectTitle,
+      summary: parsed.summary?.trim() || '',
+      providedTechStack: (parsed.providedTechStack ?? []).filter(Boolean),
+      recommendedTechStack: (parsed.recommendedTechStack ?? []).map((item) => ({
+        category: item.category?.trim() || 'Stack',
+        technology: item.technology?.trim() || '',
+        status: item.status === 'requested' ? ('requested' as const) : ('recommended' as const),
+        reason: item.reason?.trim() || '',
+      })),
+      coreRequirements: (parsed.coreRequirements ?? []).map((req) => {
+        const p = req.priority?.trim();
+        const priority: 'Must-Have' | 'Should-Have' | 'Nice-to-Have' =
+          p === 'Should-Have' || p === 'Nice-to-Have' ? p : 'Must-Have';
+        return {
+          title: req.title?.trim() || 'Requirement',
+          category: req.category?.trim() || 'Functional',
+          priority,
+          details: req.details?.trim() || '',
+        };
+      }),
+      integrationsAndInfra: (parsed.integrationsAndInfra ?? []).filter(Boolean),
+      openQuestions: (parsed.openQuestions ?? []).filter(Boolean),
+      deliverySnapshot: {
+        complexity,
+        rolesNeeded: (parsed.deliverySnapshot?.rolesNeeded ?? []).filter(Boolean),
+        mvpNotes: parsed.deliverySnapshot?.mvpNotes?.trim() || '',
+      },
+      markdownSummary:
+        parsed.markdownSummary?.trim() ||
+        `# ${projectTitle}\n\n${parsed.summary?.trim() || ''}`,
     };
   }
 }

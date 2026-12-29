@@ -79,9 +79,32 @@ export const pushAiTicketsSchema = z.object({
   tickets: z.array(pushAiTicketItemSchema).min(1).max(50),
 });
 
+export const analyzeProjectBriefSchema = z
+  .object({
+    brief: z.string().trim().max(40000).optional().default(''),
+    projectId: z.string().optional().nullable(),
+    clientContext: z.string().trim().max(200).optional().nullable(),
+    constraints: z.string().trim().max(1000).optional().nullable(),
+    attachedFiles: z.array(attachedFileSchema).max(8).optional().default([]),
+  })
+  .superRefine((data, ctx) => {
+    const combinedLen =
+      data.brief.trim().length +
+      data.attachedFiles.reduce((sum, f) => sum + f.content.trim().length, 0);
+    if (combinedLen < 15) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['brief'],
+        message:
+          'Paste project details / client message or attach a spec file (min 15 chars).',
+      });
+    }
+  });
+
 export type AttachedFileDto = z.infer<typeof attachedFileSchema>;
 export type LinkAiContextDto = z.infer<typeof linkAiContextSchema>;
 export type GenerateTicketsDto = z.infer<typeof generateTicketsSchema>;
 export type GenerateMomDto = z.infer<typeof generateMomSchema>;
 export type PushAiTicketItemDto = z.infer<typeof pushAiTicketItemSchema>;
 export type PushAiTicketsDto = z.infer<typeof pushAiTicketsSchema>;
+export type AnalyzeProjectBriefDto = z.infer<typeof analyzeProjectBriefSchema>;
