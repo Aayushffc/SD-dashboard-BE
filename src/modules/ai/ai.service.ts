@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException, Optional } from '@n
 import { ConfigService } from '@nestjs/config';
 import mammoth from 'mammoth';
 import { extractText as extractPdfText } from 'unpdf';
+import { getGroqConfig, requestGroqChatCompletion } from '../../common/ai/groq-client.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { RepoIntelligenceService } from '../github/repo-intelligence.service.js';
 import type {
@@ -548,12 +549,7 @@ export class AiService {
   }
 
   async generateTickets(userId: string, dto: GenerateTicketsDto) {
-    const groqApiKey = this.configService.get<string>('integrations.groqApiKey')?.trim();
-    const groqModel =
-      this.configService.get<string>('integrations.groqModel')?.trim() ||
-      'openai/gpt-oss-120b';
-
-    if (!groqApiKey) {
+    if (!getGroqConfig(this.configService).apiKey) {
       throw new BadRequestException(
         'GROQ_API_KEY is not configured on the backend.',
       );
@@ -832,52 +828,13 @@ export class AiService {
         : '## Project Context\nNo repository or documentation attached; infer clean engineering tasks from the requirement.',
     ].join('\n\n');
 
-    const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${groqApiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: groqModel,
-        temperature: 0.2,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
-    });
-
-    if (!groqRes.ok) {
-      const errText = await groqRes.text().catch(() => '');
-      throw new BadRequestException(
-        `Groq API error (${groqRes.status}): ${errText.slice(0, 300) || 'Failed to generate tickets'}`,
-      );
-    }
-
-    const groqJson = (await groqRes.json()) as {
-      choices?: { message?: { content?: string } }[];
-    };
-    const rawContent = groqJson.choices?.[0]?.message?.content;
-    if (!rawContent) {
-      throw new BadRequestException('Groq returned an empty response.');
-    }
-
-    let parsed: {
+    const { model: groqModel, data: parsed } = await this.callGroqJson<{
       summary?: string;
       affectedModules?: string[];
       risksAndDependencies?: string[];
       duplicateWarnings?: string[];
       tickets?: Partial<GeneratedTicketItem>[];
-    };
-    try {
-      parsed = JSON.parse(stripJsonFences(rawContent)) as typeof parsed;
-    } catch {
-      throw new BadRequestException(
-        'Model output could not be parsed as JSON. Please retry.',
-      );
-    }
+    }>(systemPrompt, userPrompt, 'ticket generation');
 
     const tickets: GeneratedTicketItem[] = (parsed.tickets ?? []).map((t, idx) => {
       const workItemType = t.workItemType?.trim() || 'Task';
@@ -968,12 +925,7 @@ export class AiService {
   }
 
   async generateMomFromTranscript(dto: GenerateMomDto) {
-    const groqKey = this.configService.get<string>('integrations.groqApiKey')?.trim();
-    const groqModel =
-      this.configService.get<string>('integrations.groqModel')?.trim() ||
-      'openai/gpt-oss-120b';
-
-    if (!groqKey) {
+    if (!getGroqConfig(this.configService).apiKey) {
       throw new BadRequestException(
         'GROQ_API_KEY is not configured on the backend server.',
       );
@@ -1071,35 +1023,7 @@ export class AiService {
       combinedTranscript,
     ].join('\n');
 
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${groqKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: groqModel,
-        temperature: 0.2,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
-    });
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new BadRequestException(
-        `Groq API error (${res.status}): ${errText.slice(0, 200)}`,
-      );
-    }
-
-    const json = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const rawContent = json.choices?.[0]?.message?.content ?? '';
-    let parsed: {
+    const { model: groqModel, data: parsed } = await this.callGroqJson<{
       subject?: string;
       meetingTitle?: string;
       attendees?: string[];
@@ -1109,12 +1033,7 @@ export class AiService {
       actionItems?: Array<{ owner?: string; task?: string; dueDate?: string }>;
       risksAndBlockers?: string[];
       markdownBody?: string;
-    };
-    try {
-      parsed = JSON.parse(rawContent);
-    } catch {
-      throw new BadRequestException('AI returned invalid JSON for MOM generation.');
-    }
+    }>(systemPrompt, userPrompt, 'MOM generation');
 
     return {
       model: groqModel,
@@ -1143,53 +1062,34 @@ export class AiService {
     userPrompt: string,
     errorLabel: string,
   ): Promise<{ model: string; data: T }> {
-    const groqKey = this.configService.get<string>('integrations.groqApiKey')?.trim();
-    const groqModel =
-      this.configService.get<string>('integrations.groqModel')?.trim() ||
-      'openai/gpt-oss-120b';
-
-    if (!groqKey) {
+    const { apiKey, model } = getGroqConfig(this.configService);
+    if (!apiKey) {
       throw new BadRequestException(
         'GROQ_API_KEY is not configured on the backend server.',
       );
     }
 
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${groqKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: groqModel,
-        temperature: 0.2,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
+    const completion = await requestGroqChatCompletion({
+      apiKey,
+      model,
+      temperature: 0.2,
+      jsonMode: true,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
     });
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
+    if (!completion.ok) {
       throw new BadRequestException(
-        `Groq API error (${res.status}): ${errText.slice(0, 200) || `Failed ${errorLabel}`}`,
+        completion.error || `Failed ${errorLabel}`,
       );
-    }
-
-    const json = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const rawContent = json.choices?.[0]?.message?.content ?? '';
-    if (!rawContent) {
-      throw new BadRequestException(`Groq returned an empty response for ${errorLabel}.`);
     }
 
     try {
       return {
-        model: groqModel,
-        data: JSON.parse(stripJsonFences(rawContent)) as T,
+        model: completion.model,
+        data: JSON.parse(stripJsonFences(completion.content)) as T,
       };
     } catch {
       throw new BadRequestException(`AI returned invalid JSON for ${errorLabel}.`);

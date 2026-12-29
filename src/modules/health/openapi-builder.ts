@@ -26,9 +26,7 @@ import { projectSchema } from '../projects/dto/project.dto.js';
 import {
   aiGenerateQaPlanSchema,
   createIssueFromResultSchema,
-  qaSignOffSchema,
   triggerCiTestRunSchema,
-  updateTestProfileSchema,
 } from '../qa/dto/qa.dto.js';
 import {
   addManualChangeSchema,
@@ -167,11 +165,9 @@ export function buildOpenApiDocument() {
     UpdateRoleDto: zodToOpenApiSchema(updateRoleSchema),
     SetRolePermissionsDto: zodToOpenApiSchema(setRolePermissionsSchema),
     SetUserRolesDto: zodToOpenApiSchema(setUserRolesSchema),
-    UpdateTestProfileDto: zodToOpenApiSchema(updateTestProfileSchema),
     AiGenerateQaPlanDto: zodToOpenApiSchema(aiGenerateQaPlanSchema),
     TriggerCiTestRunDto: zodToOpenApiSchema(triggerCiTestRunSchema),
     CreateIssueFromResultDto: zodToOpenApiSchema(createIssueFromResultSchema),
-    QaSignOffDto: zodToOpenApiSchema(qaSignOffSchema),
   };
 
   return {
@@ -1540,18 +1536,9 @@ export function buildOpenApiDocument() {
       '/api/qa': {
         get: {
           tags: ['Testing & QA'],
-          summary: 'Get automated QA workspace (discovered tests, test profiles, CI runs/results, quality metrics)',
+          summary: 'Get automated QA workspace (discovered tests, CI runs/results, quality metrics)',
           parameters: [{ name: 'projectId', in: 'query', required: false, schema: { type: 'string' } }],
           responses: { '200': jsonResponse('QA workspace payload', {}) },
-        },
-      },
-      '/api/qa/profiles/{repositoryId}': {
-        patch: {
-          tags: ['Testing & QA'],
-          summary: 'Review, override, and verify a repository test profile',
-          parameters: [{ name: 'repositoryId', in: 'path', required: true, schema: { type: 'string' } }],
-          requestBody: jsonRequestBody('UpdateTestProfileDto', { isVerified: true }),
-          responses: { '200': jsonResponse('Updated test profile', {}) },
         },
       },
       '/api/qa/ai-plan': {
@@ -1598,15 +1585,6 @@ export function buildOpenApiDocument() {
           parameters: [{ name: 'resultId', in: 'path', required: true, schema: { type: 'string' } }],
           requestBody: jsonRequestBody('CreateIssueFromResultDto', { target: 'AZURE_DEVOPS' }),
           responses: { '200': jsonResponse('Created tracker issue', {}) },
-        },
-      },
-      '/api/qa/releases/{releaseId}/sign-off': {
-        patch: {
-          tags: ['Testing & QA'],
-          summary: 'Approve or reject QA quality gate sign-off for a release',
-          parameters: [{ name: 'releaseId', in: 'path', required: true, schema: { type: 'string' } }],
-          requestBody: jsonRequestBody('QaSignOffDto', { qaSignOffStatus: 'PASSED' }),
-          responses: { '200': jsonResponse('Updated release sign-off', {}) },
         },
       },
     },

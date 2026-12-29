@@ -61,11 +61,11 @@ describe('QaService', () => {
     service = module.get<QaService>(QaService);
   });
 
-  it('throws NotFoundException when updating a missing repository test profile', async () => {
-    mockPrisma.repoTestProfile.findUnique.mockResolvedValue(null);
+  it('throws NotFoundException when ingesting CI run for a missing repository', async () => {
+    mockPrisma.repositoryConnection.findUnique.mockResolvedValue(null);
 
     await expect(
-      service.updateTestProfile('missing-repo', { isVerified: true }),
+      service.ingestGithubWorkflowRun('u1', 'missing-repo', '99'),
     ).rejects.toThrow(NotFoundException);
   });
 

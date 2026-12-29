@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { PrRiskLevel } from '@prisma/client';
+import { getGroqConfig, requestGroqChatCompletion } from '../../common/ai/groq-client.js';
 import type { RequestUser } from '../../common/interfaces/request-user.interface.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import type { ProposeDocPrDto } from './dto/github.dto.js';
@@ -39,15 +40,6 @@ export class RepoWorkspaceService {
     private readonly githubService: GithubService,
     private readonly repoIntelligence: RepoIntelligenceService,
   ) {}
-
-  private getGroqConfig() {
-    const apiKey =
-      this.configService.get<string>('integrations.groqApiKey')?.trim() || '';
-    const model =
-      this.configService.get<string>('integrations.groqModel')?.trim() ||
-      'openai/gpt-oss-120b';
-    return { apiKey, model };
-  }
 
   async getFullWorkspace(userId: string, repositoryId: string) {
     const intelligence = await this.repoIntelligence.getRepositoryIntelligence(
@@ -347,22 +339,21 @@ export class RepoWorkspaceService {
       .map((e) => `${e.sourceFile.path} -> ${e.targetFile!.path}`);
 
     const uniqueTraceChain = Array.from(new Set(traceEdges)).slice(0, 14);
-    const { apiKey, model } = this.getGroqConfig();
+    const { apiKey, model } = getGroqConfig(this.configService);
 
     if (apiKey && searchHits.length > 0) {
-      try {
-        const contextText = searchHits
-          .map(
-            (h, idx) =>
-              `[${idx + 1}] ${h.filePath}:${h.startLine}-${h.endLine}${
-                h.symbolName ? ` (${h.symbolName})` : ''
-              }\nRelated docs: ${h.relatedDocs.join(', ') || 'none'}\nRelated tests: ${
-                h.relatedTests.join(', ') || 'none'
-              }\n${h.content.slice(0, 800)}`,
-          )
-          .join('\n\n');
+      const contextText = searchHits
+        .map(
+          (h, idx) =>
+            `[${idx + 1}] ${h.filePath}:${h.startLine}-${h.endLine}${
+              h.symbolName ? ` (${h.symbolName})` : ''
+            }\nRelated docs: ${h.relatedDocs.join(', ') || 'none'}\nRelated tests: ${
+              h.relatedTests.join(', ') || 'none'
+            }\n${h.content.slice(0, 800)}`,
+        )
+        .join('\n\n');
 
-        const prompt = `You are explaining the repository "${repo.fullName}" to an engineering team.
+      const prompt = `You are explaining the repository "${repo.fullName}" to an engineering team.
 Question: ${question}
 
 Dependency edges discovered in code:
@@ -384,42 +375,23 @@ ${contextText}
 
 Provide a clear, accurate technical explanation citing exact file paths and line numbers from the snippets above. Trace the module/request flow cleanly (e.g. route -> controller -> service -> model) when relevant. Do not invent files not shown above.`;
 
-        const res = await fetch(
-          'https://api.groq.com/openai/v1/chat/completions',
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${apiKey}`,
-            },
-            body: JSON.stringify({
-              model,
-              temperature: 0.2,
-              max_tokens: 900,
-              messages: [{ role: 'user', content: prompt }],
-            }),
-          },
-        );
+      const completion = await requestGroqChatCompletion({
+        apiKey,
+        model,
+        temperature: 0.2,
+        maxTokens: 900,
+        messages: [{ role: 'user', content: prompt }],
+      });
 
-        if (res.ok) {
-          const json = (await res.json()) as {
-            choices?: Array<{ message?: { content?: string } }>;
-          };
-          const answer = json.choices?.[0]?.message?.content?.trim();
-          if (answer) {
-            return {
-              answer,
-              traceChain: uniqueTraceChain,
-              sources: searchHits,
-              usedAi: true,
-            };
-          }
-        }
-      } catch (err) {
-        this.logger.warn(
-          `Groq askCodebase error: ${err instanceof Error ? err.message : 'unknown'}`,
-        );
+      if (completion.ok) {
+        return {
+          answer: completion.content,
+          traceChain: uniqueTraceChain,
+          sources: searchHits,
+          usedAi: true,
+        };
       }
+      this.logger.warn(`Groq askCodebase error: ${completion.error}`);
     }
 
     const fallbackSummary =
@@ -625,38 +597,31 @@ Provide a clear, accurate technical explanation citing exact file paths and line
         ? `Found ${existingTests.length} existing linked test file(s).`
         : 'No directly linked test files detected for these files.');
 
-    const { apiKey, model } = this.getGroqConfig();
+    const { apiKey, model } = getGroqConfig(this.configService);
     if (apiKey && changedFiles.length > 0) {
       try {
-        const aiRes = await fetch(
-          'https://api.groq.com/openai/v1/chat/completions',
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${apiKey}`,
-            },
-            body: JSON.stringify({
-              model,
-              temperature: 0.15,
-              response_format: { type: 'json_object' },
-              messages: [
-                {
-                  role: 'user',
-                  content: `Analyze PR #${prNumber} in "${repo.fullName}".
+        const completion = await requestGroqChatCompletion({
+          apiKey,
+          model,
+          temperature: 0.15,
+          jsonMode: true,
+          messages: [
+            {
+              role: 'user',
+              content: `Analyze PR #${prNumber} in "${repo.fullName}".
 Title: ${pr.title}
 Description: ${description.slice(0, 1200) || 'None'}
 Changed files: ${changedFiles.slice(0, 30).join(', ')}
 Affected symbols/routes: ${
-                    symbols
-                      .slice(0, 20)
-                      .map((s) =>
-                        s.routePath
-                          ? `${s.routeMethod} ${s.routePath}`
-                          : `${s.kind} ${s.name}`,
-                      )
-                      .join(', ') || 'None'
-                  }
+                symbols
+                  .slice(0, 20)
+                  .map((s) =>
+                    s.routePath
+                      ? `${s.routeMethod} ${s.routePath}`
+                      : `${s.kind} ${s.name}`,
+                  )
+                  .join(', ') || 'None'
+              }
 Existing tests: ${existingTests.join(', ') || 'None'}
 Related docs: ${relatedDocs.join(', ') || 'None'}
 
@@ -666,41 +631,33 @@ Return JSON:
   "summary": "2-3 concise sentences explaining the change, impact, and key risks",
   "recommendedTests": ["3 to 5 concise recommended test suites or verification checks"]
 }`,
-                },
-              ],
-            }),
-          },
-        );
-        if (aiRes.ok) {
-          const json = (await aiRes.json()) as {
-            choices?: Array<{ message?: { content?: string } }>;
+            },
+          ],
+        });
+        if (completion.ok) {
+          const parsed = JSON.parse(completion.content) as {
+            riskLevel?: string;
+            summary?: string;
+            recommendedTests?: string[];
           };
-          const rawContent = json.choices?.[0]?.message?.content;
-          if (rawContent) {
-            const parsed = JSON.parse(rawContent) as {
-              riskLevel?: string;
-              summary?: string;
-              recommendedTests?: string[];
-            };
-            if (
-              parsed.riskLevel === 'LOW' ||
-              parsed.riskLevel === 'MEDIUM' ||
-              parsed.riskLevel === 'HIGH'
-            ) {
-              riskLevel = parsed.riskLevel;
-            }
-            if (parsed.summary?.trim()) {
-              analysisSummary = parsed.summary.trim();
-            }
-            if (
-              Array.isArray(parsed.recommendedTests) &&
-              parsed.recommendedTests.length > 0
-            ) {
-              recommendedTests.clear();
-              for (const rec of parsed.recommendedTests.slice(0, 6)) {
-                if (typeof rec === 'string' && rec.trim()) {
-                  recommendedTests.add(rec.trim());
-                }
+          if (
+            parsed.riskLevel === 'LOW' ||
+            parsed.riskLevel === 'MEDIUM' ||
+            parsed.riskLevel === 'HIGH'
+          ) {
+            riskLevel = parsed.riskLevel;
+          }
+          if (parsed.summary?.trim()) {
+            analysisSummary = parsed.summary.trim();
+          }
+          if (
+            Array.isArray(parsed.recommendedTests) &&
+            parsed.recommendedTests.length > 0
+          ) {
+            recommendedTests.clear();
+            for (const rec of parsed.recommendedTests.slice(0, 6)) {
+              if (typeof rec === 'string' && rec.trim()) {
+                recommendedTests.add(rec.trim());
               }
             }
           }

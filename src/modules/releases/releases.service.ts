@@ -6,6 +6,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { getGroqConfig, requestGroqChatCompletion } from '../../common/ai/groq-client.js';
 import {
   Prisma,
   ProjectReleaseEnvironment,
@@ -943,10 +944,7 @@ export class ReleasesService {
           orderBy: { isSystem: 'asc' },
         });
 
-    const groqKey = this.configService.get<string>('integrations.groqApiKey')?.trim();
-    const groqModel =
-      this.configService.get<string>('integrations.groqModel')?.trim() ||
-      'openai/gpt-oss-120b';
+    const { apiKey: groqKey, model: groqModel } = getGroqConfig(this.configService);
 
     let generatedTitle = `${release.project.name} ${release.version}`;
     let generatedSummary = `Release ${release.version} (${release.environment}) includes ${eligibleChanges.length} documented change(s).`;
@@ -2213,32 +2211,22 @@ export class ReleasesService {
       .filter(Boolean)
       .join('\n');
 
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${params.groqKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: params.groqModel,
-        temperature: 0.2,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
+    const completion = await requestGroqChatCompletion({
+      apiKey: params.groqKey,
+      model: params.groqModel,
+      temperature: 0.2,
+      jsonMode: true,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
     });
 
-    if (!res.ok) {
-      throw new Error(`Groq HTTP ${res.status}`);
+    if (!completion.ok) {
+      throw new Error(completion.error);
     }
 
-    const json = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const raw = json.choices?.[0]?.message?.content ?? '';
-    return JSON.parse(raw);
+    return JSON.parse(completion.content);
   }
 
   private async logReleaseActivity(

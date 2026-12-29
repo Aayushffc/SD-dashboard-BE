@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Prisma, QaExecutionStatus, QaTestType } from '@prisma/client';
+import { getGroqConfig, requestGroqChatCompletion } from '../../common/ai/groq-client.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { AzureDevopsService } from '../azure-devops/azure-devops.service.js';
 import { GithubService } from '../github/github.service.js';
@@ -19,9 +20,7 @@ import {
 import type {
   AiGenerateQaPlanDto,
   CreateIssueFromResultDto,
-  QaSignOffDto,
   TriggerCiTestRunDto,
-  UpdateTestProfileDto,
 } from './dto/qa.dto.js';
 
 export interface AiTestGapSuggestion {
@@ -45,15 +44,6 @@ export class QaService {
     private readonly azureDevopsService: AzureDevopsService,
   ) {}
 
-  private getGroqConfig() {
-    const apiKey =
-      this.configService.get<string>('integrations.groqApiKey')?.trim() || '';
-    const model =
-      this.configService.get<string>('integrations.groqModel')?.trim() ||
-      'openai/gpt-oss-120b';
-    return { apiKey, model };
-  }
-
   async getWorkspace(filters?: { projectId?: string }) {
     const whereProject = filters?.projectId
       ? { projectId: filters.projectId }
@@ -62,10 +52,8 @@ export class QaService {
     const [
       projects,
       workItems,
-      testProfiles,
       runs,
       recentWorkflowRuns,
-      releases,
       discoveredTestVersions,
     ] = await Promise.all([
       this.prisma.project.findMany({
@@ -111,16 +99,6 @@ export class QaService {
           projectId: true,
         },
       }),
-      this.prisma.repoTestProfile.findMany({
-        where: whereProject,
-        include: {
-          repository: {
-            select: { id: true, fullName: true, defaultBranch: true, language: true },
-          },
-          project: { select: { id: true, code: true, name: true } },
-        },
-        orderBy: { updatedAt: 'desc' },
-      }),
       this.prisma.qaTestRun.findMany({
         where: whereProject,
         include: {
@@ -151,22 +129,6 @@ export class QaService {
           },
         },
         orderBy: [{ startedAt: 'desc' }, { createdAt: 'desc' }],
-        take: 30,
-      }),
-      this.prisma.projectRelease.findMany({
-        where: whereProject,
-        select: {
-          id: true,
-          name: true,
-          version: true,
-          environment: true,
-          status: true,
-          qaSignOffStatus: true,
-          qaSummary: true,
-          projectId: true,
-          project: { select: { id: true, code: true, name: true } },
-        },
-        orderBy: { createdAt: 'desc' },
         take: 30,
       }),
       this.prisma.discoveredTestCaseVersion.findMany({
@@ -248,10 +210,8 @@ export class QaService {
     return {
       projects,
       workItems,
-      testProfiles,
       runs,
       recentWorkflowRuns,
-      releases,
       discoveredTests,
       metrics: {
         totalDiscoveredTests: discoveredTests.length,
@@ -267,66 +227,8 @@ export class QaService {
         failedCiResults,
         executedCiResults,
         ciPassRate,
-        verifiedProfiles: testProfiles.filter((p) => p.isVerified).length,
       },
     };
-  }
-
-  async updateTestProfile(repositoryId: string, dto: UpdateTestProfileDto) {
-    const existing = await this.prisma.repoTestProfile.findUnique({
-      where: { repositoryId },
-    });
-    if (!existing) {
-      throw new NotFoundException(
-        'Test profile not found for this repository. Sync the repository first.',
-      );
-    }
-
-    return this.prisma.repoTestProfile.update({
-      where: { repositoryId },
-      data: {
-        ...(dto.languages !== undefined ? { languages: dto.languages } : {}),
-        ...(dto.frameworks !== undefined ? { frameworks: dto.frameworks } : {}),
-        ...(dto.packageManager !== undefined
-          ? { packageManager: dto.packageManager }
-          : {}),
-        ...(dto.runtimeVersions !== undefined
-          ? { runtimeVersions: dto.runtimeVersions }
-          : {}),
-        ...(dto.testCommands !== undefined ? { testCommands: dto.testCommands } : {}),
-        ...(dto.testDirectories !== undefined
-          ? { testDirectories: dto.testDirectories }
-          : {}),
-        ...(dto.configFiles !== undefined ? { configFiles: dto.configFiles } : {}),
-        ...(dto.ciWorkflows !== undefined ? { ciWorkflows: dto.ciWorkflows } : {}),
-        ...(dto.envExampleVars !== undefined
-          ? { envExampleVars: dto.envExampleVars }
-          : {}),
-        ...(dto.requiredServices !== undefined
-          ? { requiredServices: dto.requiredServices }
-          : {}),
-        ...(dto.setupInstructions !== undefined
-          ? { setupInstructions: dto.setupInstructions }
-          : {}),
-        ...(dto.cleanupInstructions !== undefined
-          ? { cleanupInstructions: dto.cleanupInstructions }
-          : {}),
-        ...(dto.testEnvironments !== undefined
-          ? { testEnvironments: dto.testEnvironments }
-          : {}),
-        ...(dto.reportFormats !== undefined ? { reportFormats: dto.reportFormats } : {}),
-        ...(dto.knownLimitations !== undefined
-          ? { knownLimitations: dto.knownLimitations }
-          : {}),
-        ...(dto.isVerified !== undefined ? { isVerified: dto.isVerified } : {}),
-      },
-      include: {
-        repository: {
-          select: { id: true, fullName: true, defaultBranch: true, language: true },
-        },
-        project: { select: { id: true, code: true, name: true } },
-      },
-    });
   }
 
   async generateAiTestPlan(dto: AiGenerateQaPlanDto) {
@@ -401,7 +303,7 @@ export class QaService {
     const detectedFramework = testProfile?.frameworks[0] ?? 'Vitest';
     const suggestions: AiTestGapSuggestion[] = [];
 
-    const { apiKey, model } = this.getGroqConfig();
+    const { apiKey, model } = getGroqConfig(this.configService);
     if (apiKey) {
       try {
         const prompt = `Analyze automated test gaps and generate 3 to 5 framework-native automated test specs/snippets for project "${project.name}".
@@ -429,38 +331,28 @@ Return strict JSON:
   ]
 }`;
 
-        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${apiKey}`,
-          },
-          body: JSON.stringify({
-            model,
-            temperature: 0.2,
-            response_format: { type: 'json_object' },
-            messages: [{ role: 'user', content: prompt }],
-          }),
+        const completion = await requestGroqChatCompletion({
+          apiKey,
+          model,
+          temperature: 0.2,
+          jsonMode: true,
+          messages: [{ role: 'user', content: prompt }],
         });
-        if (res.ok) {
-          const json = (await res.json()) as {
-            choices?: Array<{ message?: { content?: string } }>;
+        if (completion.ok) {
+          const parsed = JSON.parse(completion.content) as {
+            suggestions?: AiTestGapSuggestion[];
           };
-          const raw = json.choices?.[0]?.message?.content;
-          if (raw) {
-            const parsed = JSON.parse(raw) as { suggestions?: AiTestGapSuggestion[] };
-            if (Array.isArray(parsed.suggestions)) {
-              for (const item of parsed.suggestions.slice(0, 6)) {
-                if (item?.title && item?.codeSnippet) {
-                  suggestions.push({
-                    title: item.title,
-                    rationale: item.rationale || 'Covers identified edge case.',
-                    testCategory: item.testCategory || 'UNIT',
-                    framework: item.framework || detectedFramework,
-                    targetFilePath: item.targetFilePath || testFiles[0]?.path || 'tests/generated.spec.ts',
-                    codeSnippet: item.codeSnippet,
-                  });
-                }
+          if (Array.isArray(parsed.suggestions)) {
+            for (const item of parsed.suggestions.slice(0, 6)) {
+              if (item?.title && item?.codeSnippet) {
+                suggestions.push({
+                  title: item.title,
+                  rationale: item.rationale || 'Covers identified edge case.',
+                  testCategory: item.testCategory || 'UNIT',
+                  framework: item.framework || detectedFramework,
+                  targetFilePath: item.targetFilePath || testFiles[0]?.path || 'tests/generated.spec.ts',
+                  codeSnippet: item.codeSnippet,
+                });
               }
             }
           }
@@ -527,41 +419,27 @@ Return strict JSON:
         })
       : [];
 
-    const { apiKey, model } = this.getGroqConfig();
+    const { apiKey, model } = getGroqConfig(this.configService);
     if (apiKey && raw.trim()) {
-      try {
-        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${apiKey}`,
-          },
-          body: JSON.stringify({
-            model,
-            temperature: 0.1,
-            max_tokens: 300,
-            messages: [
-              {
-                role: 'user',
-                content: `Summarize the likely root cause of this test failure in 2-3 concise sentences.
+      const completion = await requestGroqChatCompletion({
+        apiKey,
+        model,
+        temperature: 0.1,
+        maxTokens: 300,
+        messages: [
+          {
+            role: 'user',
+            content: `Summarize the likely root cause of this test failure in 2-3 concise sentences.
 Error/Trace:
 ${raw.slice(0, 2000)}
 
 Recent commits:
 ${recentCommits.map((c) => `${c.sha.slice(0, 7)}: ${c.message.split('\n')[0]}`).join('\n') || 'None'}`,
-              },
-            ],
-          }),
-        });
-        if (res.ok) {
-          const json = (await res.json()) as {
-            choices?: Array<{ message?: { content?: string } }>;
-          };
-          const analysis = json.choices?.[0]?.message?.content?.trim();
-          if (analysis) return { analysis, suspectedFiles: fileMatches };
-        }
-      } catch {
-        // deterministic fallback below
+          },
+        ],
+      });
+      if (completion.ok) {
+        return { analysis: completion.content, suspectedFiles: fileMatches };
       }
     }
 
@@ -1312,22 +1190,6 @@ ${recentCommits.map((c) => `${c.sha.slice(0, 7)}: ${c.message.split('\n')[0]}`).
       data: {
         externalIssueUrl: issueJson.html_url,
         externalIssueLabel: `GH#${issueJson.number}`,
-      },
-    });
-  }
-
-  async updateReleaseQaSignOff(releaseId: string, dto: QaSignOffDto) {
-    const release = await this.prisma.projectRelease.findUnique({
-      where: { id: releaseId },
-      select: { id: true },
-    });
-    if (!release) throw new NotFoundException('Release not found.');
-
-    return this.prisma.projectRelease.update({
-      where: { id: releaseId },
-      data: {
-        qaSignOffStatus: dto.qaSignOffStatus,
-        ...(dto.qaSummary !== undefined ? { qaSummary: dto.qaSummary } : {}),
       },
     });
   }

@@ -4,7 +4,6 @@ import {
   Get,
   HttpCode,
   Param,
-  Patch,
   Post,
   Query,
 } from '@nestjs/common';
@@ -16,12 +15,8 @@ import {
   aiGenerateQaPlanSchema,
   type CreateIssueFromResultDto,
   createIssueFromResultSchema,
-  type QaSignOffDto,
-  qaSignOffSchema,
   type TriggerCiTestRunDto,
   triggerCiTestRunSchema,
-  type UpdateTestProfileDto,
-  updateTestProfileSchema,
 } from './dto/qa.dto.js';
 import { QaService } from './qa.service.js';
 
@@ -55,15 +50,6 @@ export class QaController {
       framework: framework || undefined,
       search: search || undefined,
     });
-  }
-
-  @RequirePermission('qa:write')
-  @Patch('profiles/:repositoryId')
-  updateTestProfile(
-    @Param('repositoryId') repositoryId: string,
-    @Body({ schema: updateTestProfileSchema }) body: UpdateTestProfileDto,
-  ) {
-    return this.qaService.updateTestProfile(repositoryId, body);
   }
 
   @RequirePermission('qa:write')
@@ -156,14 +142,5 @@ export class QaController {
       resultId,
       body,
     );
-  }
-
-  @RequirePermission('qa:approve')
-  @Patch('releases/:releaseId/sign-off')
-  updateReleaseQaSignOff(
-    @Param('releaseId') releaseId: string,
-    @Body({ schema: qaSignOffSchema }) body: QaSignOffDto,
-  ) {
-    return this.qaService.updateReleaseQaSignOff(releaseId, body);
   }
 }
