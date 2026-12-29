@@ -27,6 +27,10 @@ describe('SchedulerService', () => {
     deliveryAttempt: {
       updateMany: vi.fn(),
     },
+    automationRule: {
+      findMany: vi.fn(),
+      update: vi.fn(),
+    },
     activityLog: {
       create: vi.fn(),
     },
@@ -216,5 +220,89 @@ describe('SchedulerService', () => {
 
     const cancelled = await service.cancelExecution('exec2');
     expect(cancelled.status).toBe('CANCELLED');
+  });
+
+  it('filters automation rules by repositoryId and azureConnectionId conditions', async () => {
+    const dest = { id: 'd1', name: 'Ops Channel', channelType: 'TEAMS_WEBHOOK', isActive: true };
+    mockPrisma.automationRule.findMany.mockResolvedValue([
+      {
+        id: 'rule-match',
+        name: 'PR Merged on Main Repo',
+        eventType: 'PR_MERGED',
+        projectId: 'p1',
+        createdById: 'u1',
+        contentType: 'ANNOUNCEMENT',
+        subjectTemplate: 'Merged in {{Repository}}',
+        bodyTemplate: 'PR merged on {{branch}}',
+        requireApproval: true,
+        conditions: { repositoryId: 'repo-1', branch: 'main' },
+        destinations: [{ destination: dest }],
+      },
+      {
+        id: 'rule-other-repo',
+        name: 'Other Repo Rule',
+        eventType: 'PR_MERGED',
+        projectId: 'p1',
+        createdById: 'u1',
+        contentType: 'ANNOUNCEMENT',
+        subjectTemplate: 'Merged',
+        bodyTemplate: 'Body',
+        requireApproval: true,
+        conditions: { repositoryId: 'repo-2' },
+        destinations: [{ destination: dest }],
+      },
+      {
+        id: 'rule-other-azure',
+        name: 'Other Azure Board Rule',
+        eventType: 'PR_MERGED',
+        projectId: 'p1',
+        createdById: 'u1',
+        contentType: 'ANNOUNCEMENT',
+        subjectTemplate: 'Board',
+        bodyTemplate: 'Body',
+        requireApproval: true,
+        conditions: { azureConnectionId: 'az-99' },
+        destinations: [{ destination: dest }],
+      },
+    ]);
+    mockPrisma.automationRule.update.mockResolvedValue({});
+    mockPrisma.deliveryExecution.create.mockResolvedValue({
+      id: 'exec-auto-1',
+      status: 'AWAITING_APPROVAL',
+      attempts: [{ id: 'att1', status: 'AWAITING_APPROVAL' }],
+    });
+
+    const result = await service.triggerAutomationEvent(
+      {
+        eventType: 'PR_MERGED',
+        projectId: 'p1',
+        context: {
+          Repository: 'acme/api',
+          repositoryId: 'repo-1',
+          azureConnectionId: 'az-1',
+          branch: 'main',
+        },
+      },
+      'u1',
+    );
+
+    expect(mockPrisma.automationRule.update).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.automationRule.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'rule-match' } }),
+    );
+    expect(mockPrisma.deliveryExecution.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          automationRuleId: 'rule-match',
+          subject: 'Merged in acme/api',
+          renderedBody: 'PR merged on main',
+        }),
+      }),
+    );
+    expect(result).toEqual({
+      eventType: 'PR_MERGED',
+      matchedRules: 1,
+      executions: [{ id: 'exec-auto-1', status: 'AWAITING_APPROVAL', attempts: [{ id: 'att1', status: 'AWAITING_APPROVAL' }] }],
+    });
   });
 });

@@ -3,6 +3,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Prisma, QaExecutionStatus, QaTestType } from '@prisma/client';
@@ -11,6 +12,7 @@ import { PrismaService } from '../../database/prisma.service.js';
 import { AzureDevopsService } from '../azure-devops/azure-devops.service.js';
 import { GithubService } from '../github/github.service.js';
 import { RepoIntelligenceService } from '../github/repo-intelligence.service.js';
+import { SchedulerService } from '../scheduler/scheduler.service.js';
 import {
   extractSafeReportFilesFromZip,
   parseCiReportContent,
@@ -42,6 +44,8 @@ export class QaService {
     private readonly githubService: GithubService,
     private readonly repoIntelligence: RepoIntelligenceService,
     private readonly azureDevopsService: AzureDevopsService,
+    @Optional()
+    private readonly schedulerService?: SchedulerService,
   ) {}
 
   async getWorkspace(filters?: { projectId?: string }) {
@@ -664,6 +668,7 @@ ${recentCommits.map((c) => `${c.sha.slice(0, 7)}: ${c.message.split('\n')[0]}`).
         fullName: true,
         defaultBranch: true,
         projectId: true,
+        project: { select: { name: true } },
       },
     });
     if (!repo) {
@@ -1048,6 +1053,27 @@ ${recentCommits.map((c) => `${c.sha.slice(0, 7)}: ${c.message.split('\n')[0]}`).
           data: resultCreateRows.slice(i, i + 100),
         });
       }
+    }
+
+    if (executionStatus === 'completed') {
+      await this.schedulerService
+        ?.triggerAutomationEvent(
+          {
+            eventType: 'QA_COMPLETED',
+            projectId: repo.projectId,
+            context: {
+              ProjectName: repo.project?.name ?? 'Project',
+              Repository: repo.fullName,
+              repositoryId: repo.id,
+              branch,
+              Branch: branch,
+              status: resultStatus === 'PASSED' ? 'passed' : 'failed',
+              summary: `${runName}: ${passedCount} passed, ${failedCount} failed`,
+            },
+          },
+          userId,
+        )
+        .catch(() => undefined);
     }
 
     return this.prisma.qaTestRun.findUnique({

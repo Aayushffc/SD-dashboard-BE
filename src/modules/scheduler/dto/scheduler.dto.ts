@@ -121,6 +121,8 @@ export const automationEventTypeEnum = z.enum([
 
 export const ruleConditionsSchema = z
   .object({
+    repositoryId: z.string().trim().optional(),
+    azureConnectionId: z.string().trim().optional(),
     branch: z.string().trim().optional(),
     environment: z.string().trim().optional(),
     severity: z.string().trim().optional(),

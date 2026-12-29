@@ -1,7 +1,8 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../../database/prisma.service.js';
+import { SchedulerService } from '../scheduler/scheduler.service.js';
 import type {
   AzureAuthSource,
   AzureConnectDto,
@@ -54,6 +55,8 @@ export class AzureDevopsService {
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
     private readonly jwtService: JwtService,
+    @Optional()
+    private readonly schedulerService?: SchedulerService,
   ) {}
 
   private getOAuthConfig() {
@@ -971,10 +974,31 @@ export class AzureDevopsService {
       });
     }
 
-    await this.prisma.azureDevOpsConnection.update({
+    const savedConn = await this.prisma.azureDevOpsConnection.update({
       where: { projectId: hubProject.id },
       data: { lastSyncedAt: new Date(), workItemCount: ids.length },
+      select: { id: true },
     });
+
+    const readyForQaCount = stateCounts['Ready for QA'] ?? 0;
+    if (readyForQaCount > 0) {
+      await this.schedulerService
+        ?.triggerAutomationEvent(
+          {
+            eventType: 'TICKET_READY_FOR_QA',
+            projectId: hubProject.id,
+            context: {
+              ProjectName: hubProject.name,
+              azureConnectionId: savedConn.id,
+              AzureBoard: `${organization}/${azureProject}`,
+              summary: `${readyForQaCount} Azure Boards item(s) in "Ready for QA" (${organization}/${azureProject}).`,
+              status: 'succeeded',
+            },
+          },
+          userId,
+        )
+        .catch(() => undefined);
+    }
 
     return {
       syncedCount: ids.length,

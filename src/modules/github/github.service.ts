@@ -13,6 +13,7 @@ import { JwtService } from '@nestjs/jwt';
 import type { DocumentCategory, RepoDocSyncMode } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service.js';
 import type { RequestUser } from '../../common/interfaces/request-user.interface.js';
+import { SchedulerService } from '../scheduler/scheduler.service.js';
 import type {
   ConnectRepoDto,
   DispatchWorkflowDto,
@@ -234,6 +235,8 @@ export class GithubService {
     private readonly jwtService: JwtService,
     @Optional()
     private readonly moduleRef?: ModuleRef,
+    @Optional()
+    private readonly schedulerService?: SchedulerService,
   ) {}
 
   private getRepoIntelligence(): RepoIntelligenceService | undefined {
@@ -2312,7 +2315,7 @@ export class GithubService {
 
     const repo = await this.prisma.repositoryConnection.findUnique({
       where: { fullName },
-      include: { project: { select: { ownerId: true } } },
+      include: { project: { select: { id: true, name: true, ownerId: true } } },
     });
     if (!repo) {
       return { ignored: true, reason: `Repository ${fullName} not connected` };
@@ -2370,7 +2373,14 @@ export class GithubService {
 
       if (params.event === 'pull_request') {
         const prObj = params.payload.pull_request as
-          | { number?: number; merged?: boolean }
+          | {
+              number?: number;
+              merged?: boolean;
+              title?: string;
+              body?: string | null;
+              base?: { ref?: string };
+              user?: { login?: string };
+            }
           | undefined;
         if (typeof prObj?.number === 'number') {
           const repoWorkspace = this.getRepoWorkspace();
@@ -2388,7 +2398,117 @@ export class GithubService {
               },
               data: { syncStatus: 'SYNCED', prUpdatedAt: new Date() },
             });
+            const targetBranch = prObj.base?.ref ?? repo.defaultBranch;
+            await this.schedulerService
+              ?.triggerAutomationEvent(
+                {
+                  eventType: 'PR_MERGED',
+                  projectId: repo.project.id,
+                  context: {
+                    ProjectName: repo.project.name,
+                    Repository: repo.fullName,
+                    repositoryId: repo.id,
+                    branch: targetBranch,
+                    Branch: targetBranch,
+                    prNumber: String(prObj.number),
+                    prTitle: prObj.title ?? `PR #${prObj.number}`,
+                    Author: prObj.user?.login ?? 'GitHub',
+                    summary: (prObj.body ?? prObj.title ?? '').slice(0, 400),
+                    status: 'succeeded',
+                  },
+                },
+                repo.project.ownerId ?? undefined,
+              )
+              .catch(() => undefined);
           }
+        }
+      }
+
+      if (params.event === 'workflow_run') {
+        const action = typeof params.payload.action === 'string' ? params.payload.action : '';
+        const wfObj = params.payload.workflow_run as
+          | {
+              name?: string;
+              conclusion?: string | null;
+              head_branch?: string | null;
+              html_url?: string;
+            }
+          | undefined;
+        if (action === 'completed' && wfObj) {
+          const conclusion = (wfObj.conclusion ?? '').toLowerCase();
+          const succeeded = conclusion === 'success';
+          const branch = wfObj.head_branch ?? repo.defaultBranch;
+          const wfName = wfObj.name ?? 'CI Workflow';
+          const isQaWorkflow = /\b(test|qa|e2e|playwright|vitest|jest|pytest)\b/i.test(wfName);
+
+          await this.schedulerService
+            ?.triggerAutomationEvent(
+              {
+                eventType: succeeded ? 'DEPLOYMENT_SUCCEEDED' : 'DEPLOYMENT_FAILED',
+                projectId: repo.project.id,
+                context: {
+                  ProjectName: repo.project.name,
+                  Repository: repo.fullName,
+                  repositoryId: repo.id,
+                  branch,
+                  Branch: branch,
+                  environment: branch === 'main' || branch === 'master' ? 'production' : branch,
+                  status: succeeded ? 'succeeded' : 'failed',
+                  summary: `${wfName} finished with status "${conclusion || 'completed'}" (${wfObj.html_url ?? ''})`,
+                },
+              },
+              repo.project.ownerId ?? undefined,
+            )
+            .catch(() => undefined);
+
+          if (isQaWorkflow) {
+            await this.schedulerService
+              ?.triggerAutomationEvent(
+                {
+                  eventType: 'QA_COMPLETED',
+                  projectId: repo.project.id,
+                  context: {
+                    ProjectName: repo.project.name,
+                    Repository: repo.fullName,
+                    repositoryId: repo.id,
+                    branch,
+                    Branch: branch,
+                    status: succeeded ? 'passed' : 'failed',
+                    summary: `${wfName} test workflow ${succeeded ? 'passed' : 'failed'} on ${branch}`,
+                  },
+                },
+                repo.project.ownerId ?? undefined,
+              )
+              .catch(() => undefined);
+          }
+        }
+      }
+
+      if (params.event === 'release') {
+        const action = typeof params.payload.action === 'string' ? params.payload.action : '';
+        const relObj = params.payload.release as
+          | { tag_name?: string; name?: string; body?: string; target_commitish?: string }
+          | undefined;
+        if (action === 'published' && relObj) {
+          await this.schedulerService
+            ?.triggerAutomationEvent(
+              {
+                eventType: 'RELEASE_CREATED',
+                projectId: repo.project.id,
+                context: {
+                  ProjectName: repo.project.name,
+                  Repository: repo.fullName,
+                  repositoryId: repo.id,
+                  branch: relObj.target_commitish ?? repo.defaultBranch,
+                  Branch: relObj.target_commitish ?? repo.defaultBranch,
+                  Version: relObj.tag_name ?? relObj.name ?? 'release',
+                  summary: (relObj.body ?? relObj.name ?? '').slice(0, 400),
+                  status: 'succeeded',
+                },
+              },
+              repo.project.ownerId ?? undefined,
+            )
+            .catch(() => undefined);
         }
       }
 
