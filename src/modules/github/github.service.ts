@@ -12,6 +12,12 @@ import { ModuleRef } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import type { DocumentCategory, RepoDocSyncMode } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service.js';
+import {
+  buildGitHubHeaders,
+  fetchGitHubWithTokenList,
+  githubEndpoints,
+  requestGitHub,
+} from '../../common/github/github-client.js';
 import type { RequestUser } from '../../common/interfaces/request-user.interface.js';
 import { SchedulerService } from '../scheduler/scheduler.service.js';
 import type {
@@ -24,10 +30,6 @@ import type { RepoWorkspaceService } from './repo-workspace.service.js';
 
 const GITHUB_OAUTH_PROVIDER = 'github-oauth';
 const GITHUB_PAT_PROVIDER = 'github-pat';
-const GITHUB_HEADERS_BASE: Record<string, string> = {
-  Accept: 'application/vnd.github+json',
-  'User-Agent': 'Engineering-Operations-Hub',
-};
 
 interface GitHubStatePayload {
   sub: string;
@@ -450,41 +452,15 @@ export class GithubService {
       options.explicitToken,
       options.preferredAccountId,
     );
-    if (candidates.length === 0) {
-      const response = await fetch(url, {
-        method: options.method ?? 'GET',
-        headers: { ...GITHUB_HEADERS_BASE, ...options.headers },
+    return fetchGitHubWithTokenList(
+      url,
+      candidates.map((c) => c.token),
+      {
+        method: options.method,
+        headers: options.headers,
         body: options.body,
-      });
-      return { response, tokenUsed: null };
-    }
-
-    let lastResponse: Response | null = null;
-    let lastToken: string | null = null;
-
-    for (const candidate of candidates) {
-      const response = await fetch(url, {
-        method: options.method ?? 'GET',
-        headers: {
-          ...GITHUB_HEADERS_BASE,
-          ...options.headers,
-          Authorization: `Bearer ${candidate.token}`,
-        },
-        body: options.body,
-      });
-      lastResponse = response;
-      lastToken = candidate.token;
-
-      if (response.ok) {
-        return { response, tokenUsed: candidate.token };
-      }
-
-      if (response.status !== 401 && response.status !== 403 && response.status !== 404) {
-        return { response, tokenUsed: candidate.token };
-      }
-    }
-
-    return { response: lastResponse as Response, tokenUsed: lastToken };
+      },
+    );
   }
 
   private async buildGitHubErrorMessage(
@@ -537,12 +513,9 @@ export class GithubService {
     }
 
     try {
-      const res = await fetch('https://api.github.com/user/orgs?per_page=50', {
-        headers: {
-          ...GITHUB_HEADERS_BASE,
-          Authorization: `Bearer ${token}`,
-        },
-        signal: AbortSignal.timeout(4000),
+      const res = await requestGitHub(githubEndpoints.userOrgs(50), {
+        token,
+        timeoutMs: 4000,
       });
       if (!res.ok) return [];
       const orgs = (await res.json()) as Array<{ login?: string }>;
@@ -714,11 +687,8 @@ export class GithubService {
       )}`;
     }
 
-    const userRes = await fetch('https://api.github.com/user', {
-      headers: {
-        ...GITHUB_HEADERS_BASE,
-        Authorization: `Bearer ${tokenJson.access_token}`,
-      },
+    const userRes = await requestGitHub(githubEndpoints.user(), {
+      token: tokenJson.access_token,
     });
 
     if (!userRes.ok) {
@@ -776,11 +746,8 @@ export class GithubService {
 
   async savePatToken(userId: string, token: string) {
     const trimmed = token.trim();
-    const userRes = await fetch('https://api.github.com/user', {
-      headers: {
-        ...GITHUB_HEADERS_BASE,
-        Authorization: `Bearer ${trimmed}`,
-      },
+    const userRes = await requestGitHub(githubEndpoints.user(), {
+      token: trimmed,
     });
 
     if (!userRes.ok) {
@@ -894,15 +861,9 @@ export class GithubService {
 
     for (const candidate of targetCandidates) {
       for (let page = 1; page <= 5; page += 1) {
-        const res = await fetch(
-          `https://api.github.com/user/repos?affiliation=owner,collaborator,organization_member&sort=updated&per_page=100&page=${page}`,
-          {
-            headers: {
-              ...GITHUB_HEADERS_BASE,
-              Authorization: `Bearer ${candidate.token}`,
-            },
-          },
-        );
+        const res = await requestGitHub(githubEndpoints.userRepos(page, 100), {
+          token: candidate.token,
+        });
         if (!res.ok) break;
 
         const repos = (await res.json()) as {
@@ -1105,11 +1066,15 @@ export class GithubService {
 
   async getRepoDetails(userId: string, repositoryId: string) {
     const repo = await this.getRepositoryOrThrow(repositoryId);
-    const base = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
-
     const [workflowsAttempt, branchesAttempt, treeSummary] = await Promise.all([
-      this.fetchWithTokenFallback(userId, `${base}/actions/workflows?per_page=30`),
-      this.fetchWithTokenFallback(userId, `${base}/branches?per_page=30`),
+      this.fetchWithTokenFallback(
+        userId,
+        githubEndpoints.workflows(repo.owner, repo.repo, 30),
+      ),
+      this.fetchWithTokenFallback(
+        userId,
+        githubEndpoints.branches(repo.owner, repo.repo, 30),
+      ),
       this.fetchRepoTreeSummary(userId, repo.owner, repo.repo, repo.defaultBranch),
     ]);
 
@@ -1270,7 +1235,7 @@ export class GithubService {
     dto: DispatchWorkflowDto,
   ) {
     const repo = await this.getRepositoryOrThrow(repositoryId);
-    const url = `https://api.github.com/repos/${repo.owner}/${repo.repo}/actions/workflows/${encodeURIComponent(workflowId)}/dispatches`;
+    const url = githubEndpoints.workflowDispatch(repo.owner, repo.repo, workflowId);
 
     const { response, tokenUsed } = await this.fetchWithTokenFallback(userId, url, {
       method: 'POST',
@@ -1309,7 +1274,7 @@ export class GithubService {
   ) {
     const repo = await this.getRepositoryOrThrow(repositoryId);
     const action = failedOnly ? 'rerun-failed-jobs' : 'rerun';
-    const url = `https://api.github.com/repos/${repo.owner}/${repo.repo}/actions/runs/${encodeURIComponent(githubRunId)}/${action}`;
+    const url = githubEndpoints.runAction(repo.owner, repo.repo, githubRunId, action);
 
     const { response, tokenUsed } = await this.fetchWithTokenFallback(userId, url, {
       method: 'POST',
@@ -1351,17 +1316,11 @@ export class GithubService {
     explicitToken?: string | null,
     ref?: string | null,
   ): Promise<string | null> {
-    const encoded = filePath
-      .split('/')
-      .map((seg) => encodeURIComponent(seg))
-      .join('/');
-    const query = ref ? `?ref=${encodeURIComponent(ref)}` : '';
-
     const { response } = await this.fetchWithTokenFallback(
       userId,
-      `https://api.github.com/repos/${owner}/${repo}/contents/${encoded}${query}`,
+      githubEndpoints.contents(owner, repo, filePath, ref),
       {
-        headers: { Accept: 'application/vnd.github.raw+json' },
+        headers: buildGitHubHeaders(undefined, { raw: true }),
         explicitToken,
       },
     );
@@ -1379,7 +1338,7 @@ export class GithubService {
   ): Promise<RepoTreeSummary> {
     const { response } = await this.fetchWithTokenFallback(
       userId,
-      `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
+      githubEndpoints.tree(owner, repo, branch, true),
       { explicitToken },
     );
 
@@ -1499,7 +1458,7 @@ export class GithubService {
   ) {
     const repoAttempt = await this.fetchWithTokenFallback(
       userId,
-      `https://api.github.com/repos/${owner}/${repo}`,
+      githubEndpoints.repo(owner, repo),
       { explicitToken, preferredAccountId },
     );
 
@@ -1528,20 +1487,20 @@ export class GithubService {
     const [readmeAttempt, runsAttempt, prsAttempt, treeSummary] = await Promise.all([
       this.fetchWithTokenFallback(
         userId,
-        `https://api.github.com/repos/${owner}/${repo}/readme`,
+        githubEndpoints.readme(owner, repo),
         {
-          headers: { Accept: 'application/vnd.github.raw+json' },
+          headers: buildGitHubHeaders(undefined, { raw: true }),
           explicitToken: effectiveToken,
         },
       ),
       this.fetchWithTokenFallback(
         userId,
-        `https://api.github.com/repos/${owner}/${repo}/actions/runs?per_page=15`,
+        githubEndpoints.runs(owner, repo, 15),
         { explicitToken: effectiveToken },
       ),
       this.fetchWithTokenFallback(
         userId,
-        `https://api.github.com/repos/${owner}/${repo}/pulls?state=all&per_page=30`,
+        githubEndpoints.pulls(owner, repo, { state: 'all', perPage: 30 }),
         { explicitToken: effectiveToken },
       ),
       this.fetchRepoTreeSummary(
@@ -1662,7 +1621,7 @@ export class GithubService {
           try {
             const attempt = await this.fetchWithTokenFallback(
               userId,
-              `https://api.github.com/repos/${owner}/${repo}/pulls/${pr.number}`,
+              githubEndpoints.pull(owner, repo, pr.number),
               { explicitToken, preferredAccountId },
             );
             if (!attempt.response.ok) return null;
@@ -1938,6 +1897,7 @@ export class GithubService {
             options?.forceFullIndex || !savedRepo.indexedCommitSha
               ? 'full'
               : 'incremental',
+          deep: false,
           explicitToken,
         })
         .catch(() => undefined);
@@ -1982,11 +1942,16 @@ export class GithubService {
     const [tagsRes, prsRes] = await Promise.all([
       this.fetchWithTokenFallback(
         params.userId,
-        `https://api.github.com/repos/${owner}/${repo}/tags?per_page=20`,
+        githubEndpoints.tags(owner, repo, 20),
       ),
       this.fetchWithTokenFallback(
         params.userId,
-        `https://api.github.com/repos/${owner}/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=40`,
+        githubEndpoints.pulls(owner, repo, {
+          state: 'closed',
+          sort: 'updated',
+          direction: 'desc',
+          perPage: 40,
+        }),
       ),
     ]);
 
@@ -2011,7 +1976,7 @@ export class GithubService {
     if (params.baseRef && params.headRef) {
       const cmpRes = await this.fetchWithTokenFallback(
         params.userId,
-        `https://api.github.com/repos/${owner}/${repo}/compare/${encodeURIComponent(params.baseRef)}...${encodeURIComponent(params.headRef)}`,
+        githubEndpoints.compare(owner, repo, params.baseRef, params.headRef),
       );
       if (cmpRes.response.ok) {
         const cmpJson = (await cmpRes.response.json()) as {
@@ -2030,10 +1995,9 @@ export class GithubService {
         }));
       }
     } else {
-      const refQuery = params.headRef ? `?sha=${encodeURIComponent(params.headRef)}&per_page=25` : '?per_page=25';
       const commitsRes = await this.fetchWithTokenFallback(
         params.userId,
-        `https://api.github.com/repos/${owner}/${repo}/commits${refQuery}`,
+        githubEndpoints.commits(owner, repo, { sha: params.headRef, perPage: 25 }),
       );
       if (commitsRes.response.ok) {
         const list = (await commitsRes.response.json()) as Array<{
@@ -2092,8 +2056,8 @@ export class GithubService {
 
     const isUpdate = Boolean(params.existingExternalReleaseId);
     const url = isUpdate
-      ? `https://api.github.com/repos/${owner}/${repo}/releases/${params.existingExternalReleaseId}`
-      : `https://api.github.com/repos/${owner}/${repo}/releases`;
+      ? githubEndpoints.release(owner, repo, params.existingExternalReleaseId!)
+      : githubEndpoints.releases(owner, repo);
 
     const payload = {
       tag_name: params.tagName,
@@ -2126,10 +2090,9 @@ export class GithubService {
 
   async getRepoBranchesAndTags(userId: string, repositoryId: string) {
     const repo = await this.getRepositoryOrThrow(repositoryId);
-    const base = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
     const [branchesRes, tagsRes] = await Promise.all([
-      this.fetchWithTokenFallback(userId, `${base}/branches?per_page=50`),
-      this.fetchWithTokenFallback(userId, `${base}/tags?per_page=30`),
+      this.fetchWithTokenFallback(userId, githubEndpoints.branches(repo.owner, repo.repo, 50)),
+      this.fetchWithTokenFallback(userId, githubEndpoints.tags(repo.owner, repo.repo, 30)),
     ]);
 
     const branches = branchesRes.response.ok
@@ -2171,11 +2134,12 @@ export class GithubService {
   } | null> {
     const [owner, repo] = fullName.split('/');
     if (!owner || !repo) return null;
-    const base = `https://api.github.com/repos/${owner}/${repo}`;
-
     const [prRes, commitsRes] = await Promise.all([
-      this.fetchWithTokenFallback(userId, `${base}/pulls/${prNumber}`),
-      this.fetchWithTokenFallback(userId, `${base}/pulls/${prNumber}/commits?per_page=50`),
+      this.fetchWithTokenFallback(userId, githubEndpoints.pull(owner, repo, prNumber)),
+      this.fetchWithTokenFallback(
+        userId,
+        githubEndpoints.pullCommits(owner, repo, prNumber, 50),
+      ),
     ]);
     if (!prRes.response.ok) return null;
 
@@ -2236,15 +2200,25 @@ export class GithubService {
         : repo.defaultBranch;
     const safePage = Math.max(1, Math.floor(page || 1));
 
-    const base = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
     const [prsAttempt, commitsAttempt] = await Promise.all([
       this.fetchWithTokenFallback(
         userId,
-        `${base}/pulls?state=closed&base=${encodeURIComponent(selectedBranch)}&sort=updated&direction=desc&per_page=50&page=${safePage}`,
+        githubEndpoints.pulls(repo.owner, repo.repo, {
+          state: 'closed',
+          base: selectedBranch,
+          sort: 'updated',
+          direction: 'desc',
+          perPage: 50,
+          page: safePage,
+        }),
       ),
       this.fetchWithTokenFallback(
         userId,
-        `${base}/commits?sha=${encodeURIComponent(selectedBranch)}&per_page=20&page=${safePage}`,
+        githubEndpoints.commits(repo.owner, repo.repo, {
+          sha: selectedBranch,
+          perPage: 20,
+          page: safePage,
+        }),
       ),
     ]);
 
@@ -2334,7 +2308,13 @@ export class GithubService {
   ) {
     const repo = await this.getRepositoryOrThrow(repositoryId);
     const safePage = Math.max(1, Math.floor(page || 1));
-    const url = `https://api.github.com/repos/${repo.owner}/${repo.repo}/pulls?state=${state}&sort=created&direction=desc&per_page=30&page=${safePage}`;
+    const url = githubEndpoints.pulls(repo.owner, repo.repo, {
+      state,
+      sort: 'created',
+      direction: 'desc',
+      perPage: 30,
+      page: safePage,
+    });
     const attempt = await this.fetchWithTokenFallback(userId, url);
     if (!attempt.response.ok) {
       const msg = await this.buildGitHubErrorMessage(
@@ -2434,9 +2414,11 @@ export class GithubService {
     const repo = await this.getRepositoryOrThrow(repositoryId);
     const safePage = Math.max(1, Math.floor(page || 1));
     const targetBranch = branch?.trim() || repo.defaultBranch;
-    const url = `https://api.github.com/repos/${repo.owner}/${repo.repo}/commits?sha=${encodeURIComponent(
-      targetBranch,
-    )}&per_page=25&page=${safePage}`;
+    const url = githubEndpoints.commits(repo.owner, repo.repo, {
+      sha: targetBranch,
+      perPage: 25,
+      page: safePage,
+    });
     const attempt = await this.fetchWithTokenFallback(userId, url);
     if (!attempt.response.ok) {
       const msg = await this.buildGitHubErrorMessage(
@@ -2485,7 +2467,10 @@ export class GithubService {
   ) {
     const repo = await this.getRepositoryOrThrow(repositoryId);
     const safePage = Math.max(1, Math.floor(page || 1));
-    const url = `https://api.github.com/repos/${repo.owner}/${repo.repo}/releases?per_page=20&page=${safePage}`;
+    const url = githubEndpoints.releases(repo.owner, repo.repo, {
+      perPage: 20,
+      page: safePage,
+    });
     const attempt = await this.fetchWithTokenFallback(userId, url);
     if (!attempt.response.ok) {
       const msg = await this.buildGitHubErrorMessage(
@@ -2549,7 +2534,7 @@ export class GithubService {
 
     const { response } = await this.fetchWithTokenFallback(
       userId,
-      `https://api.github.com/repos/${owner}/${repo}/branches/${encodeURIComponent(branch)}`,
+      githubEndpoints.branch(owner, repo, branch),
     );
     if (!response.ok) return null;
     const json = (await response.json()) as {
@@ -2595,7 +2580,6 @@ export class GithubService {
     if (!owner || !repo) {
       return { commits: [], pullRequests: [] };
     }
-    const base = `https://api.github.com/repos/${owner}/${repo}`;
 
     let commits: Array<{ sha: string; message: string; author: string; url: string }> = (
       params.inlineCommits ?? []
@@ -2615,7 +2599,7 @@ export class GithubService {
     ) {
       const cmpRes = await this.fetchWithTokenFallback(
         params.userId,
-        `${base}/compare/${encodeURIComponent(params.beforeSha)}...${encodeURIComponent(params.afterSha)}`,
+        githubEndpoints.compare(owner, repo, params.beforeSha, params.afterSha),
       );
       if (cmpRes.response.ok) {
         const cmpJson = (await cmpRes.response.json()) as {
@@ -2650,7 +2634,7 @@ export class GithubService {
       if (!c.sha || c.sha.length < 7) continue;
       const assocRes = await this.fetchWithTokenFallback(
         params.userId,
-        `${base}/commits/${encodeURIComponent(c.sha)}/pulls`,
+        githubEndpoints.commitPulls(owner, repo, c.sha),
       );
       if (assocRes.response.ok) {
         const list = (await assocRes.response.json()) as Array<{ number?: number }>;
@@ -2674,8 +2658,11 @@ export class GithubService {
 
     for (const prNum of Array.from(prNumbers).slice(0, 10)) {
       const [prRes, prCommitsRes] = await Promise.all([
-        this.fetchWithTokenFallback(params.userId, `${base}/pulls/${prNum}`),
-        this.fetchWithTokenFallback(params.userId, `${base}/pulls/${prNum}/commits?per_page=30`),
+        this.fetchWithTokenFallback(params.userId, githubEndpoints.pull(owner, repo, prNum)),
+        this.fetchWithTokenFallback(
+          params.userId,
+          githubEndpoints.pullCommits(owner, repo, prNum, 30),
+        ),
       ]);
       if (!prRes.response.ok) continue;
       const prJson = (await prRes.response.json()) as {
@@ -2725,8 +2712,11 @@ export class GithubService {
     const [owner, repo] = params.fullName.split('/');
     if (!owner || !repo) return { ok: false, error: 'Invalid repository' };
 
-    const base = `https://api.github.com/repos/${owner}/${repo}/hooks`;
-    const listRes = await this.fetchWithTokenFallback(params.userId, `${base}?per_page=30`);
+    const hooksBase = githubEndpoints.hooks(owner, repo);
+    const listRes = await this.fetchWithTokenFallback(
+      params.userId,
+      githubEndpoints.hooks(owner, repo, 30),
+    );
     if (listRes.response.ok) {
       const hooks = (await listRes.response.json()) as Array<{
         id: number;
@@ -2738,7 +2728,7 @@ export class GithubService {
       }
     }
 
-    const createRes = await this.fetchWithTokenFallback(params.userId, base, {
+    const createRes = await this.fetchWithTokenFallback(params.userId, hooksBase, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -2783,7 +2773,7 @@ export class GithubService {
     if (!owner || !repo) return;
     await this.fetchWithTokenFallback(
       params.userId,
-      `https://api.github.com/repos/${owner}/${repo}/hooks/${params.webhookId}`,
+      githubEndpoints.hook(owner, repo, params.webhookId),
       { method: 'DELETE' },
     );
   }
@@ -2850,6 +2840,7 @@ export class GithubService {
         repositoryId: repo.id,
         userId: repo.project.ownerId,
         mode: 'incremental',
+        deep: false,
         branch: branch || repo.defaultBranch,
         beforeSha,
         afterSha,
@@ -2870,6 +2861,7 @@ export class GithubService {
         repositoryId: repo.id,
         userId: repo.project.ownerId,
         mode: 'incremental',
+        deep: false,
       });
 
       if (params.event === 'pull_request') {

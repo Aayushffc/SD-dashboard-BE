@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { EmbeddingChunkType, RepoFileType } from '@prisma/client';
+import { githubEndpoints } from '../../common/github/github-client.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { GithubService } from './github.service.js';
 import {
@@ -162,6 +163,7 @@ export class RepoIntelligenceService {
     repositoryId: string;
     userId?: string | null;
     mode?: 'full' | 'incremental';
+    deep?: boolean;
   }) {
     const repo = await this.prisma.repositoryConnection.findUnique({
       where: { id: params.repositoryId },
@@ -181,6 +183,7 @@ export class RepoIntelligenceService {
       repositoryId: repo.id,
       userId: params.userId,
       mode,
+      ...(params.deep !== undefined ? { deep: params.deep } : {}),
     }).catch((err) => {
       this.logger.warn(
         `Background index failed for ${repo.fullName}: ${err instanceof Error ? err.message : 'unknown'}`,
@@ -191,6 +194,7 @@ export class RepoIntelligenceService {
       repositoryId: repo.id,
       fullName: repo.fullName,
       mode,
+      deep: params.deep ?? true,
       indexingStatus: 'INDEXING' as const,
       queued: true,
       indexedCommitSha: repo.indexedCommitSha,
@@ -204,11 +208,13 @@ export class RepoIntelligenceService {
     repositoryId: string;
     userId?: string | null;
     mode?: 'full' | 'incremental';
+    deep?: boolean;
     branch?: string | null;
     beforeSha?: string | null;
     afterSha?: string | null;
     explicitToken?: string | null;
   }) {
+    const isDeep = params.deep ?? true;
     const repo = await this.prisma.repositoryConnection.findUnique({
       where: { id: params.repositoryId },
       include: { project: { select: { id: true, code: true, name: true, ownerId: true } } },
@@ -218,7 +224,7 @@ export class RepoIntelligenceService {
     }
 
     const effectiveUserId = params.userId || repo.project.ownerId || '';
-    const base = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
+    const base = githubEndpoints.repo(repo.owner, repo.repo);
 
     await this.prisma.repositoryConnection.update({
       where: { id: repo.id },
@@ -312,6 +318,7 @@ export class RepoIntelligenceService {
       const changedBlobs: TreeBlobEntry[] = [];
       const removedPaths: string[] = [];
       let allKnownPaths = new Set<string>();
+      const deepPendingBlobs: TreeBlobEntry[] = [];
 
       if (
         params.mode === 'incremental' &&
@@ -399,6 +406,41 @@ export class RepoIntelligenceService {
               changedBlobs.push(blob);
             }
           }
+
+          if (isDeep) {
+            const [symPaths, docPaths, chunkPaths] = await Promise.all([
+              this.prisma.repoCodeSymbol.findMany({
+                where: { repositoryId: repo.id },
+                select: { filePath: true },
+                distinct: ['filePath'],
+              }),
+              this.prisma.repoDocSection.findMany({
+                where: { repositoryId: repo.id },
+                select: { filePath: true },
+                distinct: ['filePath'],
+              }),
+              this.prisma.repoEmbeddingChunk.findMany({
+                where: { repositoryId: repo.id },
+                select: { filePath: true },
+                distinct: ['filePath'],
+              }),
+            ]);
+            const parsedDeepSet = new Set([
+              ...symPaths.map((r) => r.filePath),
+              ...docPaths.map((r) => r.filePath),
+              ...chunkPaths.map((r) => r.filePath),
+            ]);
+            const changedSet = new Set(changedBlobs.map((b) => b.path));
+            for (const blob of treeBlobs) {
+              if (
+                blob.fileType !== 'OTHER' &&
+                !changedSet.has(blob.path) &&
+                !parsedDeepSet.has(blob.path)
+              ) {
+                deepPendingBlobs.push(blob);
+              }
+            }
+          }
         }
       }
 
@@ -417,7 +459,17 @@ export class RepoIntelligenceService {
       changedBlobs.sort(
         (a, b) => FILE_TYPE_PRIORITY[a.fileType] - FILE_TYPE_PRIORITY[b.fileType],
       );
-      const filesToParse = changedBlobs.filter((b) => b.fileType !== 'OTHER');
+      const deepCandidateMap = new Map<string, TreeBlobEntry>();
+      for (const b of changedBlobs) deepCandidateMap.set(b.path, b);
+      if (isDeep) {
+        for (const b of deepPendingBlobs) deepCandidateMap.set(b.path, b);
+      }
+      const parseSourceList = Array.from(deepCandidateMap.values()).sort(
+        (a, b) => FILE_TYPE_PRIORITY[a.fileType] - FILE_TYPE_PRIORITY[b.fileType],
+      );
+      const filesToParse = isDeep
+        ? parseSourceList.filter((b) => b.fileType !== 'OTHER')
+        : parseSourceList.filter((b) => b.fileType === 'TEST');
 
       // Upsert Layer 1 metadata for all changed blobs in batches
       const blobsToUpsert = changedBlobs;
@@ -493,6 +545,9 @@ export class RepoIntelligenceService {
           ) {
             if (blob.fileType === 'TEST') {
               parsedTestContents.set(blob.path, content);
+            }
+            if (!isDeep) {
+              continue;
             }
             const parsed = parseCodeFile(blob.path, content);
 
@@ -606,9 +661,9 @@ export class RepoIntelligenceService {
         }
       }
 
-      // Layer 4: Persist & embed changed chunks via Gemini pgvector (skipping unchanged hashes)
+      // Layer 4: Persist & embed changed chunks via Gemini pgvector (Deep Index only)
       let embeddedCount = 0;
-      if (pendingChunks.length > 0) {
+      if (isDeep && pendingChunks.length > 0) {
         const affectedFilePaths = Array.from(
           new Set(pendingChunks.map((c) => c.filePath)),
         );
@@ -1172,12 +1227,11 @@ export class RepoIntelligenceService {
     }
 
     const effectiveUserId = userId || repo.project.ownerId || '';
-    const base = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
     const branch = repo.defaultBranch || 'main';
 
     const treeAttempt = await this.githubService.fetchGitHubApi(
       effectiveUserId,
-      `${base}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
+      githubEndpoints.tree(repo.owner, repo.repo, branch, true),
     );
     if (!treeAttempt.response.ok) {
       throw new NotFoundException(
@@ -1334,10 +1388,9 @@ export class RepoIntelligenceService {
 
     const userId = params.userId || repo.project.ownerId || '';
     const ref = params.afterSha?.trim() || params.branch;
-    const base = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
     const treeAttempt = await this.githubService.fetchGitHubApi(
       userId,
-      `${base}/git/trees/${encodeURIComponent(ref)}?recursive=1`,
+      githubEndpoints.tree(repo.owner, repo.repo, ref, true),
       { explicitToken: params.explicitToken },
     );
     if (!treeAttempt.response.ok) {
@@ -1955,7 +2008,7 @@ export class RepoIntelligenceService {
     try {
       const headAttempt = await this.githubService.fetchGitHubApi(
         userId,
-        `https://api.github.com/repos/${repo.owner}/${repo.repo}/branches/${encodeURIComponent(repo.defaultBranch)}`,
+        githubEndpoints.branch(repo.owner, repo.repo, repo.defaultBranch),
       );
       if (headAttempt.response.ok) {
         const json = (await headAttempt.response.json()) as {

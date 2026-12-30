@@ -1,10 +1,15 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service.js';
+import { GithubService } from '../github/github.service.js';
 import type { ProjectDto } from './dto/project.dto.js';
 
 @Injectable()
 export class ProjectsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional()
+    private readonly githubService?: GithubService,
+  ) {}
 
   async listWorkspace() {
     const [projects, users] = await Promise.all([
@@ -191,16 +196,48 @@ export class ProjectsService {
     });
   }
 
-  async remove(id: string) {
+  async remove(id: string, actingUserId?: string) {
     const existing = await this.prisma.project.findUnique({
       where: { id },
-      select: { id: true },
+      select: {
+        id: true,
+        ownerId: true,
+        repositories: {
+          where: { githubWebhookId: { not: null } },
+          select: { id: true, fullName: true, githubWebhookId: true },
+        },
+      },
     });
     if (!existing) {
       throw new NotFoundException(`Project ${id} not found`);
     }
 
-    await this.prisma.project.delete({ where: { id } });
+    const webhookRepos = (existing.repositories ?? []).filter(
+      (r): r is { id: string; fullName: string; githubWebhookId: string } =>
+        Boolean(r.githubWebhookId),
+    );
+    const webhookUserId = actingUserId || existing.ownerId || '';
+    if (this.githubService && webhookUserId && webhookRepos.length > 0) {
+      await Promise.all(
+        webhookRepos.map((repo) =>
+          this.githubService!
+            .removeGitHubWebhook({
+              userId: webhookUserId,
+              fullName: repo.fullName,
+              webhookId: repo.githubWebhookId,
+            })
+            .catch(() => undefined),
+        ),
+      );
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.activityLog.deleteMany({
+        where: { entityType: 'PROJECT', entityId: id },
+      });
+      await tx.project.delete({ where: { id } });
+    });
+
     return { deleted: true };
   }
 }

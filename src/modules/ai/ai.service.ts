@@ -11,6 +11,10 @@ import {
   getGroqConfig,
   requestGroqChatCompletion,
 } from '../../common/ai/groq-client.js';
+import {
+  fetchGitHubWithTokenList,
+  githubEndpoints,
+} from '../../common/github/github-client.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { RepoIntelligenceService } from '../github/repo-intelligence.service.js';
 import type {
@@ -19,11 +23,6 @@ import type {
   GenerateTicketsDto,
   LinkAiContextDto,
 } from './dto/ai.dto.js';
-
-const GITHUB_HEADERS: Record<string, string> = {
-  Accept: 'application/vnd.github+json',
-  'User-Agent': 'Engineering-Operations-Hub',
-};
 
 export type TicketLayer = 'FE' | 'BE' | 'QA' | 'General';
 
@@ -409,33 +408,6 @@ export class AiService {
     return tokens;
   }
 
-  private async fetchGitHubWithTokens(
-    url: string,
-    tokens: string[],
-    raw = false,
-  ) {
-    const headers: Record<string, string> = {
-      ...GITHUB_HEADERS,
-      ...(raw ? { Accept: 'application/vnd.github.raw+json' } : {}),
-    };
-
-    if (tokens.length === 0) {
-      return fetch(url, { headers });
-    }
-
-    let lastRes: Response | null = null;
-    for (const token of tokens) {
-      const res = await fetch(url, {
-        headers: { ...headers, Authorization: `Bearer ${token}` },
-      });
-      lastRes = res;
-      if (res.ok) return res;
-      if (res.status !== 401 && res.status !== 403 && res.status !== 404)
-        return res;
-    }
-    return lastRes as Response;
-  }
-
   private async gatherCodeContext(
     userId: string,
     repositoryId: string,
@@ -462,8 +434,8 @@ export class AiService {
     }
 
     const tokens = await this.getGitHubTokens(userId);
-    const treeRes = await this.fetchGitHubWithTokens(
-      `https://api.github.com/repos/${repo.owner}/${repo.repo}/git/trees/${encodeURIComponent(repo.defaultBranch)}?recursive=1`,
+    const { response: treeRes } = await fetchGitHubWithTokenList(
+      githubEndpoints.tree(repo.owner, repo.repo, repo.defaultBranch, true),
       tokens,
     );
 
@@ -481,14 +453,10 @@ export class AiService {
     const codeSnippets = (
       await Promise.all(
         keyFiles.map(async (filePath) => {
-          const encoded = filePath
-            .split('/')
-            .map((s) => encodeURIComponent(s))
-            .join('/');
-          const res = await this.fetchGitHubWithTokens(
-            `https://api.github.com/repos/${repo.owner}/${repo.repo}/contents/${encoded}`,
+          const { response: res } = await fetchGitHubWithTokenList(
+            githubEndpoints.contents(repo.owner, repo.repo, filePath),
             tokens,
-            true,
+            { raw: true },
           );
           if (!res.ok) return null;
           const text = await res.text();

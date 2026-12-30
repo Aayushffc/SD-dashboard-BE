@@ -8,6 +8,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import type { Prisma, QaExecutionStatus, QaTestType } from '@prisma/client';
 import { getGroqConfig, requestGroqChatCompletion } from '../../common/ai/groq-client.js';
+import { githubEndpoints } from '../../common/github/github-client.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { AzureDevopsService } from '../azure-devops/azure-devops.service.js';
 import { GithubService } from '../github/github.service.js';
@@ -574,10 +575,9 @@ ${recentCommits.map((c) => `${c.sha.slice(0, 7)}: ${c.message.split('\n')[0]}`).
     });
     if (!repo) throw new NotFoundException('Repository not found.');
 
-    const base = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
     const [jobsRes, ghRun] = await Promise.all([
       this.githubService
-        .fetchGitHubApi(userId, `${base}/actions/runs/${encodeURIComponent(githubRunId)}/jobs?per_page=50`)
+        .fetchGitHubApi(userId, githubEndpoints.runJobs(repo.owner, repo.repo, githubRunId, 50))
         .catch(() => null),
       this.prisma.gitHubWorkflowRun.findFirst({
         where: { repositoryId, githubRunId: String(githubRunId) },
@@ -675,16 +675,18 @@ ${recentCommits.map((c) => `${c.sha.slice(0, 7)}: ${c.message.split('\n')[0]}`).
       throw new NotFoundException('Connected repository not found.');
     }
 
-    const base = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
     const [runAttempt, jobsAttempt, artifactsAttempt] = await Promise.all([
       this.githubService
-        .fetchGitHubApi(userId, `${base}/actions/runs/${encodeURIComponent(githubRunId)}`)
+        .fetchGitHubApi(userId, githubEndpoints.runDetail(repo.owner, repo.repo, githubRunId))
         .catch(() => null),
       this.githubService
-        .fetchGitHubApi(userId, `${base}/actions/runs/${encodeURIComponent(githubRunId)}/jobs?per_page=50`)
+        .fetchGitHubApi(userId, githubEndpoints.runJobs(repo.owner, repo.repo, githubRunId, 50))
         .catch(() => null),
       this.githubService
-        .fetchGitHubApi(userId, `${base}/actions/runs/${encodeURIComponent(githubRunId)}/artifacts?per_page=20`)
+        .fetchGitHubApi(
+          userId,
+          githubEndpoints.runArtifacts(repo.owner, repo.repo, githubRunId, 20),
+        )
         .catch(() => null),
     ]);
 
@@ -711,7 +713,10 @@ ${recentCommits.map((c) => `${c.sha.slice(0, 7)}: ${c.message.split('\n')[0]}`).
     const conclusion = ghRunApi?.conclusion ?? dbGhRun?.conclusion ?? null;
     const branch = ghRunApi?.head_branch ?? dbGhRun?.branch ?? repo.defaultBranch;
     const commitSha = ghRunApi?.head_sha ?? dbGhRun?.commitSha ?? null;
-    const htmlUrl = ghRunApi?.html_url ?? dbGhRun?.htmlUrl ?? `${base}/actions/runs/${githubRunId}`;
+    const htmlUrl =
+      ghRunApi?.html_url ??
+      dbGhRun?.htmlUrl ??
+      `https://github.com/${repo.fullName}/actions/runs/${githubRunId}`;
     const runName = ghRunApi?.name ?? dbGhRun?.name ?? `Workflow #${githubRunId}`;
     const runNumber = ghRunApi?.run_number ?? dbGhRun?.runNumber ?? null;
 
@@ -804,7 +809,7 @@ ${recentCommits.map((c) => `${c.sha.slice(0, 7)}: ${c.message.split('\n')[0]}`).
       try {
         const zipRes = await this.githubService.fetchGitHubApi(
           userId,
-          `${base}/actions/artifacts/${art.id}/zip`,
+          githubEndpoints.artifactZip(repo.owner, repo.repo, art.id),
         );
         if (!zipRes.response.ok) {
           artifactsStatus.push({
@@ -861,7 +866,7 @@ ${recentCommits.map((c) => `${c.sha.slice(0, 7)}: ${c.message.split('\n')[0]}`).
         try {
           const logRes = await this.githubService.fetchGitHubApi(
             userId,
-            `${base}/actions/jobs/${job.id}/logs`,
+            githubEndpoints.jobLogs(repo.owner, repo.repo, job.id),
           );
           if (logRes.response.ok) {
             const rawLog = await logRes.response.text();
@@ -1187,7 +1192,7 @@ ${recentCommits.map((c) => `${c.sha.slice(0, 7)}: ${c.message.split('\n')[0]}`).
 
     const issueRes = await this.githubService.fetchGitHubApi(
       userId,
-      `https://api.github.com/repos/${repo.owner}/${repo.repo}/issues`,
+      githubEndpoints.issues(repo.owner, repo.repo),
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

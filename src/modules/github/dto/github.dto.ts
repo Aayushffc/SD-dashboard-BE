@@ -32,6 +32,7 @@ export const dispatchWorkflowSchema = z.object({
 export const indexRepoSchema = z.object({
   mode: z.enum(['full', 'incremental']).optional().default('full'),
   background: z.boolean().optional().default(false),
+  deep: z.boolean().optional(),
 });
 
 export const updateRepoSettingsSchema = z.object({

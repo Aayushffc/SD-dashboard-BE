@@ -879,7 +879,7 @@ model ContentTemplate {
   updatedAt       DateTime            @updatedAt
 
   projectId   String?
-  project     Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  project     Project? @relation(fields: [projectId], references: [id], onDelete: Cascade)
   createdById String?
   createdBy   User?    @relation("TemplateCreator", fields: [createdById], references: [id], onDelete: SetNull)
 
@@ -909,7 +909,7 @@ model DeliveryDestination {
   updatedAt        DateTime            @updatedAt
 
   projectId   String?
-  project     Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  project     Project? @relation(fields: [projectId], references: [id], onDelete: Cascade)
   createdById String?
   createdBy   User?    @relation("DestinationCreator", fields: [createdById], references: [id], onDelete: SetNull)
 
@@ -951,7 +951,7 @@ model DeliverySchedule {
   templateId  String?
   template    ContentTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
   projectId   String?
-  project     Project?         @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  project     Project?         @relation(fields: [projectId], references: [id], onDelete: Cascade)
   createdById String?
   createdBy   User?            @relation("ScheduleCreator", fields: [createdById], references: [id], onDelete: SetNull)
 
@@ -998,7 +998,7 @@ model DeliveryExecution {
   automationRuleId String?
   automationRule   AutomationRule? @relation(fields: [automationRuleId], references: [id], onDelete: SetNull)
   projectId     String?
-  project       Project?          @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  project       Project?          @relation(fields: [projectId], references: [id], onDelete: Cascade)
   triggeredById String?
   triggeredBy   User?             @relation("DeliveryTriggerUser", fields: [triggeredById], references: [id], onDelete: SetNull)
   approvedById  String?
@@ -1052,7 +1052,7 @@ model AutomationRule {
   templateId  String?
   template    ContentTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
   projectId   String?
-  project     Project?         @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  project     Project?         @relation(fields: [projectId], references: [id], onDelete: Cascade)
   createdById String?
   createdBy   User?            @relation("RuleCreator", fields: [createdById], references: [id], onDelete: SetNull)
 
@@ -1094,7 +1094,7 @@ model ReleaseTemplate {
   updatedAt       DateTime                @updatedAt
 
   projectId   String?
-  project     Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  project     Project? @relation(fields: [projectId], references: [id], onDelete: Cascade)
   createdById String?
   createdBy   User?    @relation("ReleaseTemplateCreator", fields: [createdById], references: [id], onDelete: SetNull)
 

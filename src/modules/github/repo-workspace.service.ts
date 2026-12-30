@@ -8,6 +8,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import type { PrRiskLevel } from '@prisma/client';
 import { getGroqConfig, requestGroqChatCompletion } from '../../common/ai/groq-client.js';
+import { githubEndpoints } from '../../common/github/github-client.js';
 import type { RequestUser } from '../../common/interfaces/request-user.interface.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import type { ProposeDocPrDto } from './dto/github.dto.js';
@@ -20,14 +21,6 @@ function sha256(content: string): string {
 
 function isMarkdownPath(filePath: string): boolean {
   return /\.(md|mdx|markdown)$/i.test(filePath.trim());
-}
-
-function encodeGitHubPath(filePath: string): string {
-  return filePath
-    .split('/')
-    .filter(Boolean)
-    .map((segment) => encodeURIComponent(segment))
-    .join('/');
 }
 
 @Injectable()
@@ -161,7 +154,11 @@ export class RepoWorkspaceService {
             try {
               const prRes = await this.githubService.fetchGitHubApi(
                 userId,
-                `https://api.github.com/repos/${intelligence.repository.owner}/${intelligence.repository.repo}/pulls/${doc.prNumber}`,
+                githubEndpoints.pull(
+                  intelligence.repository.owner,
+                  intelligence.repository.repo,
+                  doc.prNumber!,
+                ),
               );
               if (prRes.response.ok) {
                 const json = (await prRes.response.json()) as {
@@ -394,25 +391,72 @@ Provide a clear, accurate technical explanation citing exact file paths and line
       this.logger.warn(`Groq askCodebase error: ${completion.error}`);
     }
 
+    if (searchHits.length === 0) {
+      const terms = question
+        .toLowerCase()
+        .split(/[^a-z0-9_./-]+/i)
+        .filter((t) => t.length >= 2)
+        .slice(0, 6);
+      const pathMatches =
+        terms.length > 0
+          ? await this.prisma.repoIndexedFile.findMany({
+              where: {
+                repositoryId,
+                isDeleted: false,
+                OR: terms.map((t) => ({
+                  path: { contains: t, mode: 'insensitive' as const },
+                })),
+              },
+              take: 8,
+              orderBy: { path: 'asc' },
+              select: { id: true, path: true, fileType: true },
+            })
+          : [];
+
+      const treeSources = pathMatches.map((f) => ({
+        id: f.id,
+        repositoryId,
+        repositoryName: repo.fullName,
+        filePath: f.path,
+        chunkType: f.fileType,
+        symbolName: null,
+        startLine: 1,
+        endLine: 1,
+        content: `File path match in ${repo.fullName}: ${f.path}. Open it in Code Explorer to inspect live from GitHub, or run Deep Index for AI Search to search inside file contents.`,
+        score: 0.5,
+        relatedDocs: [] as string[],
+        relatedTests: [] as string[],
+      }));
+
+      return {
+        answer:
+          treeSources.length > 0
+            ? `Matching file paths in ${repo.fullName} (click files in Code Explorer to view live from GitHub; run Deep Index for AI Search to search inside file contents):\n` +
+              treeSources.map((s) => `- ${s.filePath}`).join('\n')
+            : `No matches found for "${question}" yet. Run Deep Index for AI Search if you want full-code & symbol search.`,
+        traceChain: [],
+        sources: treeSources,
+        usedAi: false,
+      };
+    }
+
     const fallbackSummary =
-      searchHits.length === 0
-        ? `No indexed matches found for "${question}" yet. Run repository indexing first so files, symbols, and search embeddings are populated.`
-        : `Top relevant files for "${question}" in ${repo.fullName}:\n` +
-          searchHits
-            .slice(0, 5)
-            .map(
-              (h) =>
-                `- ${h.filePath}:${h.startLine}-${h.endLine}${
-                  h.symbolName ? ` (${h.symbolName})` : ''
-                }`,
-            )
-            .join('\n') +
-          (uniqueTraceChain.length > 0
-            ? `\n\nDependency flow:\n${uniqueTraceChain
-                .slice(0, 6)
-                .map((e) => `- ${e}`)
-                .join('\n')}`
-            : '');
+      `Top relevant files for "${question}" in ${repo.fullName}:\n` +
+      searchHits
+        .slice(0, 5)
+        .map(
+          (h) =>
+            `- ${h.filePath}:${h.startLine}-${h.endLine}${
+              h.symbolName ? ` (${h.symbolName})` : ''
+            }`,
+        )
+        .join('\n') +
+      (uniqueTraceChain.length > 0
+        ? `\n\nDependency flow:\n${uniqueTraceChain
+            .slice(0, 6)
+            .map((e) => `- ${e}`)
+            .join('\n')}`
+        : '');
 
     return {
       answer: fallbackSummary,
@@ -448,15 +492,14 @@ Provide a clear, accurate technical explanation citing exact file paths and line
     let description = pr.description ?? '';
 
     if (changedFiles.length === 0 || !description) {
-      const baseUrl = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
       const [prRes, filesRes] = await Promise.all([
         this.githubService.fetchGitHubApi(
           userId,
-          `${baseUrl}/pulls/${prNumber}`,
+          githubEndpoints.pull(repo.owner, repo.repo, prNumber),
         ),
         this.githubService.fetchGitHubApi(
           userId,
-          `${baseUrl}/pulls/${prNumber}/files?per_page=60`,
+          githubEndpoints.pullFiles(repo.owner, repo.repo, prNumber, 60),
         ),
       ]);
       if (prRes.response.ok) {
@@ -714,9 +757,7 @@ Return JSON:
     const cleanPath = filePath.replace(/^\/+/, '');
     const res = await this.githubService.fetchGitHubApi(
       userId,
-      `https://api.github.com/repos/${repo.owner}/${repo.repo}/contents/${encodeGitHubPath(
-        cleanPath,
-      )}?ref=${encodeURIComponent(repo.defaultBranch)}`,
+      githubEndpoints.contents(repo.owner, repo.repo, cleanPath, repo.defaultBranch),
     );
 
     let githubContent = '';
@@ -787,17 +828,14 @@ Return JSON:
       .slice(0, 64);
 
     // Always propose documentation edits through a dedicated docs branch & GitHub PR
-    const baseApi = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
     const [refRes, fileRes] = await Promise.all([
       this.githubService.fetchGitHubApi(
         userId,
-        `${baseApi}/git/ref/heads/${encodeURIComponent(repo.defaultBranch)}`,
+        githubEndpoints.gitRef(repo.owner, repo.repo, repo.defaultBranch),
       ),
       this.githubService.fetchGitHubApi(
         userId,
-        `${baseApi}/contents/${encodeGitHubPath(cleanPath)}?ref=${encodeURIComponent(
-          repo.defaultBranch,
-        )}`,
+        githubEndpoints.contents(repo.owner, repo.repo, cleanPath, repo.defaultBranch),
       ),
     ]);
 
@@ -836,7 +874,7 @@ Return JSON:
     const prBranch = `docs/${slugBase.slice(0, 36)}-${Date.now().toString(36).slice(-4)}`;
     const createBranchRes = await this.githubService.fetchGitHubApi(
       userId,
-      `${baseApi}/git/refs`,
+      githubEndpoints.gitRefs(repo.owner, repo.repo),
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -857,7 +895,7 @@ Return JSON:
       dto.summary?.trim() || `docs: update ${cleanPath} from EngOps Hub`;
     const putFileRes = await this.githubService.fetchGitHubApi(
       userId,
-      `${baseApi}/contents/${encodeGitHubPath(cleanPath)}`,
+      githubEndpoints.contents(repo.owner, repo.repo, cleanPath),
       {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -887,7 +925,7 @@ Return JSON:
 
     const createPrRes = await this.githubService.fetchGitHubApi(
       userId,
-      `${baseApi}/pulls`,
+      githubEndpoints.pulls(repo.owner, repo.repo),
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

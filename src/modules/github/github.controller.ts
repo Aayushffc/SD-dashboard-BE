@@ -279,12 +279,14 @@ export class GithubController {
         repositoryId: id,
         userId: user.id,
         mode: body.mode,
+        ...(body.deep !== undefined ? { deep: body.deep } : {}),
       });
     }
     return this.repoIntelligence.indexRepository({
       repositoryId: id,
       userId: user.id,
       mode: body.mode,
+      ...(body.deep !== undefined ? { deep: body.deep } : {}),
     });
   }
 
