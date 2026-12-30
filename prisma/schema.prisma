@@ -435,10 +435,10 @@ model ActivityLog {
 }
 
 model TicketTemplate {
-  id              String          @id @default(cuid())
-  requirementType RequirementType @unique
+  id              String   @id @default(cuid())
+  requirementType String   @unique
   tasks           Json
-  updatedAt       DateTime        @updatedAt
+  updatedAt       DateTime @updatedAt
 }
 
 model WorkspaceSetting {

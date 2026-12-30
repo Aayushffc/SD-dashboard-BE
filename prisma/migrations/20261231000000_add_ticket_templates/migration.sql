@@ -1,7 +1,7 @@
 -- CreateTable
 CREATE TABLE "TicketTemplate" (
     "id" TEXT NOT NULL,
-    "requirementType" "RequirementType" NOT NULL,
+    "requirementType" TEXT NOT NULL,
     "tasks" JSONB NOT NULL,
     "updatedAt" TIMESTAMP(3) NOT NULL,
 
