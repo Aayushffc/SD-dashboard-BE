@@ -5,22 +5,23 @@ import { buildAzureCsv } from '../ai/ai.service.js';
 import {
   templateRequirementTypes,
   ticketTaskBlueprintsSchema,
+  ticketTemplateBlueprintSchema,
   type GenerateTemplateTicketsDto,
   type UpdateTicketTemplateDto,
 } from './dto/tickets.dto.js';
 import {
   buildTemplateTickets,
-  getDefaultBlueprints,
+  getDefaultTemplateBlueprint,
   requirementTypeLabel,
-  type TaskBlueprint,
+  type TemplateBlueprint,
   type TemplateRequirementType,
 } from './ticket-templates.js';
 
 export interface TicketTemplateView {
   requirementType: TemplateRequirementType;
   label: string;
-  defaultTasks: TaskBlueprint[];
-  tasks: TaskBlueprint[];
+  defaultBlueprint: TemplateBlueprint;
+  blueprint: TemplateBlueprint;
   isCustomized: boolean;
   updatedAt: string | null;
 }
@@ -32,8 +33,18 @@ function parseRequirementType(raw: string): TemplateRequirementType {
   return raw as TemplateRequirementType;
 }
 
-function parseSavedTasks(value: Prisma.JsonValue | undefined): TaskBlueprint[] | null {
-  const parsed = ticketTaskBlueprintsSchema.safeParse(value);
+function parseSavedBlueprint(
+  value: Prisma.JsonValue | undefined,
+  requirementType: TemplateRequirementType,
+): TemplateBlueprint | null {
+  if (Array.isArray(value)) {
+    const legacyTasks = ticketTaskBlueprintsSchema.safeParse(value);
+    if (!legacyTasks.success || !legacyTasks.data.some((task) => task.layer === 'FE')) {
+      return null;
+    }
+    return { ...getDefaultTemplateBlueprint(requirementType), tasks: legacyTasks.data };
+  }
+  const parsed = ticketTemplateBlueprintSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
 }
 
@@ -47,16 +58,16 @@ export class TicketsService {
 
     return templateRequirementTypes.map((requirementType) => {
       const row = byType.get(requirementType);
-      const defaultTasks = getDefaultBlueprints(requirementType);
-      const customTasks = parseSavedTasks(row?.tasks);
+      const defaultBlueprint = getDefaultTemplateBlueprint(requirementType);
+      const customBlueprint = parseSavedBlueprint(row?.tasks, requirementType);
       return {
         requirementType,
         label: requirementTypeLabel(requirementType),
-        defaultTasks,
-        tasks: customTasks ?? defaultTasks,
-        isCustomized: Boolean(customTasks),
+        defaultBlueprint,
+        blueprint: customBlueprint ?? defaultBlueprint,
+        isCustomized: Boolean(customBlueprint),
         updatedAt:
-          customTasks && row?.updatedAt ? new Date(row.updatedAt).toISOString() : null,
+          customBlueprint && row?.updatedAt ? new Date(row.updatedAt).toISOString() : null,
       };
     });
   }
@@ -70,20 +81,26 @@ export class TicketsService {
       throw new BadRequestException('Template must include at least one FE task.');
     }
 
+    const blueprint: TemplateBlueprint = {
+      epic: dto.epic,
+      feature: dto.feature,
+      story: dto.story,
+      tasks: dto.tasks,
+    };
     const saved = await this.prisma.ticketTemplate.upsert({
       where: { requirementType },
-      update: { tasks: dto.tasks as unknown as Prisma.InputJsonValue },
+      update: { tasks: blueprint as unknown as Prisma.InputJsonValue },
       create: {
         requirementType,
-        tasks: dto.tasks as unknown as Prisma.InputJsonValue,
+        tasks: blueprint as unknown as Prisma.InputJsonValue,
       },
     });
-    const defaultTasks = getDefaultBlueprints(requirementType);
+    const defaultBlueprint = getDefaultTemplateBlueprint(requirementType);
     return {
       requirementType,
       label: requirementTypeLabel(requirementType),
-      defaultTasks,
-      tasks: dto.tasks,
+      defaultBlueprint,
+      blueprint,
       isCustomized: true,
       updatedAt: saved.updatedAt ? new Date(saved.updatedAt).toISOString() : null,
     };
@@ -92,12 +109,12 @@ export class TicketsService {
   async resetTemplate(rawRequirementType: string): Promise<TicketTemplateView> {
     const requirementType = parseRequirementType(rawRequirementType);
     await this.prisma.ticketTemplate.deleteMany({ where: { requirementType } });
-    const defaultTasks = getDefaultBlueprints(requirementType);
+    const defaultBlueprint = getDefaultTemplateBlueprint(requirementType);
     return {
       requirementType,
       label: requirementTypeLabel(requirementType),
-      defaultTasks,
-      tasks: defaultTasks,
+      defaultBlueprint,
+      blueprint: defaultBlueprint,
       isCustomized: false,
       updatedAt: null,
     };
@@ -121,7 +138,8 @@ export class TicketsService {
       this.prisma.ticketTemplate.findUnique({ where: { requirementType } }),
     ]);
 
-    const customTasks = parseSavedTasks(savedTemplate?.tasks) ?? undefined;
+    const customBlueprint =
+      parseSavedBlueprint(savedTemplate?.tasks, requirementType) ?? undefined;
     const areaPath = azureConnection?.azureProject || project?.name || 'Engineering';
     const code = dto.requirementCode?.trim() || 'REQ';
     const tickets = buildTemplateTickets(
@@ -134,7 +152,7 @@ export class TicketsService {
         acceptanceCriteria: dto.acceptanceCriteria,
         areaPath,
       },
-      customTasks,
+      customBlueprint,
     );
     const csvContent = buildAzureCsv(tickets);
     const slug =
@@ -142,7 +160,7 @@ export class TicketsService {
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-+|-+$/g, '') || 'tickets';
-    const templateSource = customTasks ? 'saved' : 'built-in';
+    const templateSource = customBlueprint ? 'saved' : 'built-in';
 
     return {
       model: 'template-engine',

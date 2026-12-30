@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../../database/prisma.service.js';
 import { TicketsService } from './tickets.service.js';
+import { generateTemplateTicketsSchema } from './dto/tickets.dto.js';
 import { buildTemplateTickets } from './ticket-templates.js';
 
 describe('TicketsService', () => {
@@ -85,6 +86,23 @@ describe('TicketsService', () => {
     expect(result.csvContent.split('\r\n').length).toBe(result.tickets.length + 1);
     expect(result.analysis.summary).toContain('no AI');
     expect(result.contextSummary.azureProject).toBe('acme/EngOps');
+  });
+
+  it('uses default priority and REQ code when template inputs omit them', async () => {
+    mockPrisma.project.findUnique.mockResolvedValue(null);
+    mockPrisma.azureDevOpsConnection.findUnique.mockResolvedValue(null);
+    mockPrisma.ticketTemplate.findUnique.mockResolvedValue(null);
+
+    const dto = generateTemplateTicketsSchema.parse({
+      title: 'Audit log',
+      description: 'Record every login event for administrators.',
+      projectId: 'p1',
+    });
+    const result = await service.generateFromTemplate(dto);
+
+    expect(result.tickets.every((ticket) => ticket.priority === 2)).toBe(true);
+    expect(result.tickets[0].acceptanceCriteria).toContain('Given REQ is in scope');
+    expect(result.tickets.slice(3).every((ticket) => ticket.tags.includes('REQ'))).toBe(true);
   });
 
   it('normalises user supplied acceptance criteria to bullets on the fixed tree', () => {
@@ -189,11 +207,21 @@ describe('TicketsService', () => {
       effort: 5,
       tags: ['frontend'],
     };
+    const savedHierarchy = {
+      epic: { titlePattern: 'Epic: {{title}}', descriptionPattern: 'Epic: {{description}}' },
+      feature: { titlePattern: 'Feature: {{title}}', descriptionPattern: 'Feature: {{description}}' },
+      story: { titlePattern: 'Story: {{title}}', descriptionPattern: 'Story: {{description}}' },
+    };
     mockPrisma.ticketTemplate.findMany.mockResolvedValue([
       {
         requirementType: 'SECURITY',
         tasks: [savedTask],
         updatedAt: new Date('2026-12-31T10:00:00.000Z'),
+      },
+      {
+        requirementType: 'TECHNICAL',
+        tasks: { ...savedHierarchy, tasks: [savedTask] },
+        updatedAt: new Date('2026-12-31T12:00:00.000Z'),
       },
     ]);
 
@@ -203,15 +231,23 @@ describe('TicketsService', () => {
     const security = templates.find((t) => t.requirementType === 'SECURITY');
     expect(security).toMatchObject({
       label: 'Security',
-      tasks: [savedTask],
+      blueprint: { tasks: [savedTask] },
       isCustomized: true,
       updatedAt: '2026-12-31T10:00:00.000Z',
     });
-    expect(security?.defaultTasks.length).toBeGreaterThan(0);
+    expect(security?.blueprint.epic).toEqual(security?.defaultBlueprint.epic);
+    expect(security?.defaultBlueprint.tasks.length).toBeGreaterThan(0);
+
+    const technical = templates.find((t) => t.requirementType === 'TECHNICAL');
+    expect(technical).toMatchObject({
+      blueprint: { ...savedHierarchy, tasks: [savedTask] },
+      isCustomized: true,
+      updatedAt: '2026-12-31T12:00:00.000Z',
+    });
 
     const functional = templates.find((t) => t.requirementType === 'FUNCTIONAL');
     expect(functional).toMatchObject({ isCustomized: false, updatedAt: null });
-    expect(functional?.tasks).toEqual(functional?.defaultTasks);
+    expect(functional?.blueprint).toEqual(functional?.defaultBlueprint);
   });
 
   it('saves a custom template, rejects missing FE tasks, and resets to default', async () => {
@@ -224,25 +260,37 @@ describe('TicketsService', () => {
         tags: ['frontend'],
       },
     ];
+    const customHierarchy = {
+      epic: { titlePattern: 'Epic: {{title}}', descriptionPattern: 'Epic scope: {{description}}' },
+      feature: { titlePattern: 'Feature: {{title}}', descriptionPattern: 'Feature scope: {{description}}' },
+      story: { titlePattern: 'Story: {{title}} ({{code}})', descriptionPattern: 'Story scope: {{description}}' },
+    };
+    const customBlueprint = { ...customHierarchy, tasks: customTasks };
     mockPrisma.ticketTemplate.upsert.mockResolvedValue({
       requirementType: 'FUNCTIONAL',
-      tasks: customTasks,
+      tasks: customBlueprint,
       updatedAt: new Date('2026-12-31T11:00:00.000Z'),
     });
 
-    const saved = await service.updateTemplate('FUNCTIONAL', { tasks: customTasks });
+    const saved = await service.updateTemplate('FUNCTIONAL', customBlueprint);
     expect(saved).toMatchObject({
       requirementType: 'FUNCTIONAL',
-      tasks: customTasks,
+      blueprint: customBlueprint,
       isCustomized: true,
       updatedAt: '2026-12-31T11:00:00.000Z',
     });
+    expect(saved.defaultBlueprint.tasks.length).toBeGreaterThan(0);
     expect(mockPrisma.ticketTemplate.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { requirementType: 'FUNCTIONAL' } }),
+      expect.objectContaining({
+        where: { requirementType: 'FUNCTIONAL' },
+        update: { tasks: customBlueprint },
+        create: { requirementType: 'FUNCTIONAL', tasks: customBlueprint },
+      }),
     );
 
     await expect(
       service.updateTemplate('FUNCTIONAL', {
+        ...customHierarchy,
         tasks: [
           {
             layer: 'BE',
@@ -255,34 +303,48 @@ describe('TicketsService', () => {
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
 
-    await expect(service.updateTemplate('UNKNOWN', { tasks: customTasks })).rejects.toBeInstanceOf(
-      BadRequestException,
-    );
+    await expect(
+      service.updateTemplate('UNKNOWN', customBlueprint),
+    ).rejects.toBeInstanceOf(BadRequestException);
 
     mockPrisma.ticketTemplate.deleteMany.mockResolvedValue({ count: 1 });
     const reset = await service.resetTemplate('FUNCTIONAL');
     expect(reset.isCustomized).toBe(false);
     expect(reset.updatedAt).toBeNull();
-    expect(reset.tasks).toEqual(reset.defaultTasks);
+    expect(reset.blueprint).toEqual(reset.defaultBlueprint);
     expect(mockPrisma.ticketTemplate.deleteMany).toHaveBeenCalledWith({
       where: { requirementType: 'FUNCTIONAL' },
     });
   });
 
-  it('generates tickets from saved template tasks even when scope has multiple clauses', async () => {
+  it('generates tickets from saved hierarchy and task blueprints even when scope has multiple clauses', async () => {
     mockPrisma.project.findUnique.mockResolvedValue(null);
     mockPrisma.azureDevOpsConnection.findUnique.mockResolvedValue(null);
     mockPrisma.ticketTemplate.findUnique.mockResolvedValue({
       requirementType: 'FUNCTIONAL',
-      tasks: [
-        {
-          layer: 'FE',
-          titlePattern: 'Custom FE for {{title}} ({{code}})',
-          descriptionPattern: 'Custom scope: {{description}}',
-          effort: 5,
-          tags: ['custom'],
+      tasks: {
+        epic: {
+          titlePattern: 'Epic: {{title}} ({{code}})',
+          descriptionPattern: 'Epic scope: {{description}}',
         },
-      ],
+        feature: {
+          titlePattern: 'Feature: {{title}}',
+          descriptionPattern: 'Feature scope: {{description}}',
+        },
+        story: {
+          titlePattern: 'Story: {{title}}',
+          descriptionPattern: 'Story scope: {{description}}',
+        },
+        tasks: [
+          {
+            layer: 'FE',
+            titlePattern: 'Custom FE for {{title}} ({{code}})',
+            descriptionPattern: 'Custom scope: {{description}}',
+            effort: 5,
+            tags: ['custom'],
+          },
+        ],
+      },
       updatedAt: new Date(),
     });
 
@@ -297,6 +359,22 @@ describe('TicketsService', () => {
       azureConnectionId: null,
     });
 
+    const scope = 'Build the checkout layout Wire the payment form into the UI';
+    expect(result.tickets[0]).toMatchObject({
+      ref: 'EPIC-1',
+      title: 'Epic: Checkout redesign (REQ-77)',
+      description: `Epic scope: ${scope}`,
+    });
+    expect(result.tickets[1]).toMatchObject({
+      ref: 'FEAT-1',
+      title: 'Feature: Checkout redesign',
+      description: `Feature scope: ${scope}`,
+    });
+    expect(result.tickets[2]).toMatchObject({
+      ref: 'STORY-1',
+      title: 'Story: Checkout redesign',
+      description: `Story scope: ${scope}`,
+    });
     const tasks = result.tickets.slice(3);
     expect(tasks).toHaveLength(1);
     expect(tasks[0]).toMatchObject({

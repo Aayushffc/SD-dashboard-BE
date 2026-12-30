@@ -27,6 +27,18 @@ export interface TaskBlueprint {
   tags: string[];
 }
 
+export interface HierarchyBlueprint {
+  titlePattern: string;
+  descriptionPattern: string;
+}
+
+export interface TemplateBlueprint {
+  epic: HierarchyBlueprint;
+  feature: HierarchyBlueprint;
+  story: HierarchyBlueprint;
+  tasks: TaskBlueprint[];
+}
+
 const TYPE_LABELS: Record<TemplateRequirementType, string> = {
   FUNCTIONAL: 'Functional',
   NON_FUNCTIONAL: 'Non-Functional',
@@ -303,6 +315,21 @@ export function getDefaultBlueprints(requirementType: TemplateRequirementType): 
   return blueprints.map((blueprint) => ({ ...blueprint, tags: [...blueprint.tags] }));
 }
 
+export function getDefaultTemplateBlueprint(
+  requirementType: TemplateRequirementType,
+): TemplateBlueprint {
+  const defaults: HierarchyBlueprint = {
+    titlePattern: '{{title}}',
+    descriptionPattern: '{{description}}',
+  };
+  return {
+    epic: { ...defaults },
+    feature: { ...defaults },
+    story: { ...defaults },
+    tasks: getDefaultBlueprints(requirementType),
+  };
+}
+
 const PLACEHOLDER_REGEX = /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g;
 
 function fillPattern(pattern: string, values: Record<string, string>): string {
@@ -449,12 +476,25 @@ function buildTaskSeeds(input: TemplateTicketInput, customBlueprints?: TaskBluep
 
 export function buildTemplateTickets(
   input: TemplateTicketInput,
-  customBlueprints?: TaskBlueprint[],
+  customBlueprint?: TemplateBlueprint,
 ): GeneratedTicketItem[] {
+  const blueprint = customBlueprint ?? getDefaultTemplateBlueprint(input.requirementType);
   const acceptanceCriteria = buildAcceptanceCriteria(input);
   const storyPoints = storyPointsForPriority(input.priority);
   const typeTag = input.requirementType.toLowerCase();
   const tickets: GeneratedTicketItem[] = [];
+  const hierarchyValues: Record<string, string> = {
+    title: input.title,
+    code: input.code,
+    description: input.description,
+  };
+  const renderHierarchy = (item: HierarchyBlueprint) => ({
+    title: truncate(fillPattern(item.titlePattern, hierarchyValues), 200),
+    description: truncate(fillPattern(item.descriptionPattern, hierarchyValues), 1200),
+  });
+  const epic = renderHierarchy(blueprint.epic);
+  const feature = renderHierarchy(blueprint.feature);
+  const story = renderHierarchy(blueprint.story);
 
   const base = () => ({
     priority: input.priority,
@@ -469,8 +509,8 @@ export function buildTemplateTickets(
     parentRef: '',
     workItemType: 'Epic',
     layer: 'General',
-    title: truncate(input.title, 200),
-    description: truncate(input.description, 1200),
+    title: epic.title,
+    description: epic.description,
     acceptanceCriteria,
     effort: null,
     tags: `template; epic; ${typeTag}`,
@@ -482,8 +522,8 @@ export function buildTemplateTickets(
     parentRef: 'EPIC-1',
     workItemType: 'Feature',
     layer: 'General',
-    title: truncate(input.title, 200),
-    description: truncate(input.description, 1200),
+    title: feature.title,
+    description: feature.description,
     acceptanceCriteria,
     effort: null,
     tags: `template; feature; ${typeTag}`,
@@ -496,14 +536,14 @@ export function buildTemplateTickets(
     parentRef: 'FEAT-1',
     workItemType: 'User Story',
     layer: 'General',
-    title: truncate(input.title, 200),
-    description: truncate(input.description, 1200),
+    title: story.title,
+    description: story.description,
     acceptanceCriteria,
     effort: storyPoints,
     tags: `template; user-story; ${typeTag}`,
   });
 
-  const seeds = buildTaskSeeds(input, customBlueprints);
+  const seeds = buildTaskSeeds(input, customBlueprint?.tasks);
   seeds.forEach((seed, index) => {
     const title = taskTitle(seed.layer, seed.title);
     tickets.push({

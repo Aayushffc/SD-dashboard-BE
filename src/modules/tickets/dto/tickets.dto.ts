@@ -44,10 +44,28 @@ export const ticketTaskBlueprintsSchema = z
   .min(1, 'Add at least one task to the template.')
   .max(12, 'A template can have at most 12 tasks.');
 
-export const updateTicketTemplateSchema = z.object({
+export const ticketHierarchyBlueprintSchema = z.object({
+  titlePattern: z
+    .string()
+    .trim()
+    .min(3, 'Work item title must be at least 3 characters.')
+    .max(240),
+  descriptionPattern: z
+    .string()
+    .trim()
+    .min(3, 'Work item description must be at least 3 characters.')
+    .max(2000),
+});
+
+export const ticketTemplateBlueprintSchema = z.object({
+  epic: ticketHierarchyBlueprintSchema,
+  feature: ticketHierarchyBlueprintSchema,
+  story: ticketHierarchyBlueprintSchema,
   tasks: ticketTaskBlueprintsSchema.refine((tasks) => tasks.some((task) => task.layer === 'FE'), {
     message: 'Template must include at least one FE task.',
   }),
 });
+
+export const updateTicketTemplateSchema = ticketTemplateBlueprintSchema;
 
 export type UpdateTicketTemplateDto = z.infer<typeof updateTicketTemplateSchema>;
