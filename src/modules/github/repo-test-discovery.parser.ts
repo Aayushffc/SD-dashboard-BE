@@ -217,6 +217,18 @@ export function resolveTestFramework(
     };
   }
 
+  if (ext === 'dart') {
+    const isFlutter =
+      /\bpackage:flutter_test\b|\btestWidgets\s*\(/.test(content) ||
+      Boolean(ctx.dependencies.flutter_test);
+    const fw = isFlutter ? 'flutter_test' : 'dart_test';
+    return {
+      framework: fw,
+      confidence: 'EXPLICIT',
+      candidates: [fw],
+    };
+  }
+
   // If the file itself imports an explicit runner (e.g. from 'vitest' or '@playwright/test'), that disambiguates immediately.
   if (astHints.length === 1) {
     return {
@@ -627,6 +639,67 @@ function extractGoTests(
   return extracted;
 }
 
+function extractDartTests(
+  filePath: string,
+  content: string,
+  framework: string,
+  confidence: FrameworkConfidence,
+  defaultCategory: DiscoveredTestCategory,
+): ExtractedTestCase[] {
+  const lines = content.split(/\r?\n/);
+  const extracted: ExtractedTestCase[] = [];
+  const groupStack: Array<{ name: string; depth: number }> = [];
+  let braceDepth = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i];
+
+    const groupMatch = raw.match(/\bgroup\(\s*(['"])((?:\\.|(?!\1).)+)\1/);
+    if (groupMatch) {
+      groupStack.push({ name: groupMatch[2], depth: braceDepth });
+    }
+
+    const testMatch = raw.match(
+      /\b(testWidgets|test)\(\s*(['"])((?:\\.|(?!\2).)+)\2/,
+    );
+    if (testMatch) {
+      const title = testMatch[3];
+      const suitePath = groupStack.map((g) => g.name);
+      const isSkipped = /\bskip\s*:\s*true\b/.test(raw);
+      const isWidget = testMatch[1] === 'testWidgets';
+      extracted.push({
+        title,
+        suitePath,
+        fullTitle: [...suitePath, title].join(' > '),
+        lineNumber: i + 1,
+        endLine: i + 1,
+        modifier: isSkipped ? 'SKIPPED' : 'NORMAL',
+        isParameterized: false,
+        steps: [],
+        framework,
+        frameworkConfidence: confidence,
+        testCategory: isWidget ? 'E2E' : defaultCategory,
+        fingerprint: makeFingerprint(filePath, suitePath, title),
+      });
+    }
+
+    for (const ch of raw) {
+      if (ch === '{') braceDepth += 1;
+      else if (ch === '}') {
+        braceDepth = Math.max(0, braceDepth - 1);
+        while (
+          groupStack.length > 0 &&
+          braceDepth <= groupStack[groupStack.length - 1].depth
+        ) {
+          groupStack.pop();
+        }
+      }
+    }
+  }
+
+  return extracted;
+}
+
 /**
  * Static, side-effect-free extraction of individual test cases from a test file.
  */
@@ -655,6 +728,14 @@ export function extractDiscoveredTestsFromFile(params: {
     );
   } else if (ext === 'go') {
     tests = extractGoTests(
+      filePath,
+      content,
+      framework.framework,
+      framework.confidence,
+      category,
+    );
+  } else if (ext === 'dart') {
+    tests = extractDartTests(
       filePath,
       content,
       framework.framework,

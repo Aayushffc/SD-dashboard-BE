@@ -137,6 +137,15 @@ export class ReleasesController {
     );
   }
 
+  @Post('repositories/:repoId/sync-github')
+  @RequirePermission('release:write')
+  syncGitHubReleases(
+    @Param('repoId') repoId: string,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.releasesService.syncGitHubReleasesToDashboard(user.id, repoId);
+  }
+
   @Patch('repositories/:repoId/automation')
   @RequirePermission('release:write')
   updateRepoAutomation(

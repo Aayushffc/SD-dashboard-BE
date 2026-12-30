@@ -26,9 +26,13 @@ export class QaController {
 
   @RequirePermission('workspace:read')
   @Get()
-  getWorkspace(@Query('projectId') projectId?: string) {
+  getWorkspace(
+    @Query('projectId') projectId?: string,
+    @Query('repositoryId') repositoryId?: string,
+  ) {
     return this.qaService.getWorkspace({
       projectId: projectId || undefined,
+      ...(repositoryId ? { repositoryId } : {}),
     });
   }
 

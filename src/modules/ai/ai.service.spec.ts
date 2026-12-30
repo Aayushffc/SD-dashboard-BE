@@ -254,4 +254,166 @@ describe('AiService', () => {
     expect(res.actionPlan).toHaveLength(2);
     fetchSpy.mockRestore();
   });
+
+  it('enforces Epic -> Feature -> User Story -> Tasks hierarchy by default and respects exclusions', async () => {
+    mockConfigService.get.mockImplementation((key: string) => {
+      if (key === 'integrations.groqApiKey') return 'gsk-test';
+      if (key === 'integrations.groqModel') return 'openai/gpt-oss-120b';
+      return undefined;
+    });
+    mockPrisma.project.findUnique.mockResolvedValue({
+      id: 'p1',
+      code: 'ENG',
+      name: 'EngOps',
+      techStack: 'NestJS, Next.js',
+      description: 'Hub',
+      repositories: [],
+      azureConnection: null,
+    });
+
+    // 1) Default: even if model omitted Epic, service ensures Epic -> Feature -> User Story -> Tasks
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    summary: 'Add SSO login support',
+                    affectedModules: ['auth'],
+                    risksAndDependencies: [],
+                    duplicateWarnings: [],
+                    tickets: [
+                      {
+                        ref: 'T-1',
+                        parentRef: '',
+                        workItemType: 'Feature',
+                        layer: 'General',
+                        title: 'Enterprise SSO',
+                      },
+                      {
+                        ref: 'T-2',
+                        parentRef: 'T-1',
+                        workItemType: 'User Story',
+                        layer: 'General',
+                        title: 'As a developer, I want SSO login',
+                      },
+                      {
+                        ref: 'T-3',
+                        parentRef: 'T-2',
+                        workItemType: 'Task',
+                        layer: 'BE',
+                        title: 'Add Entra token validation',
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      )
+      // 2) Exclusion: user asks not to create US or epic; tasks re-link under Feature
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    summary: 'Add SSO login support',
+                    affectedModules: ['auth'],
+                    risksAndDependencies: [],
+                    duplicateWarnings: [],
+                    tickets: [
+                      {
+                        ref: 'E-1',
+                        parentRef: '',
+                        workItemType: 'Epic',
+                        layer: 'General',
+                        title: 'SSO Initiative',
+                      },
+                      {
+                        ref: 'F-1',
+                        parentRef: 'E-1',
+                        workItemType: 'Feature',
+                        layer: 'General',
+                        title: 'Enterprise SSO',
+                      },
+                      {
+                        ref: 'S-1',
+                        parentRef: 'F-1',
+                        workItemType: 'User Story',
+                        layer: 'General',
+                        title: 'As a user, I sign in',
+                      },
+                      {
+                        ref: 'K-1',
+                        parentRef: 'S-1',
+                        workItemType: 'Task',
+                        layer: 'FE',
+                        title: 'Add SSO button',
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+
+    const defaultRes = await service.generateTickets('u1', {
+      projectId: 'p1',
+      requirement: 'Build Enterprise SSO login across API and dashboard UI.',
+      includeCodeContext: false,
+      includeDocsContext: false,
+      includeAzureContext: false,
+      includeEpic: true,
+      includeFeature: true,
+      includeUserStory: true,
+      ticketGranularity: 'balanced',
+      attachedFiles: [],
+    });
+
+    expect(defaultRes.tickets.map((t) => t.workItemType)).toEqual([
+      'Epic',
+      'Feature',
+      'User Story',
+      'Task',
+    ]);
+    const epic = defaultRes.tickets[0];
+    const feat = defaultRes.tickets[1];
+    const story = defaultRes.tickets[2];
+    const task = defaultRes.tickets[3];
+    expect(feat.parentRef).toBe(epic.ref);
+    expect(story.parentRef).toBe(feat.ref);
+    expect(task.parentRef).toBe(story.ref);
+
+    const excludedRes = await service.generateTickets('u1', {
+      projectId: 'p1',
+      requirement:
+        "Build Enterprise SSO button in UI, don't create US or epic.",
+      includeCodeContext: false,
+      includeDocsContext: false,
+      includeAzureContext: false,
+      includeEpic: true,
+      includeFeature: true,
+      includeUserStory: true,
+      ticketGranularity: 'balanced',
+      attachedFiles: [],
+    });
+
+    expect(excludedRes.tickets.map((t) => t.workItemType)).toEqual([
+      'Feature',
+      'Task',
+    ]);
+    expect(excludedRes.tickets[0].parentRef).toBe('');
+    expect(excludedRes.tickets[1].parentRef).toBe('F-1');
+    fetchSpy.mockRestore();
+  });
 });

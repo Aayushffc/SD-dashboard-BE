@@ -49,10 +49,14 @@ export class QaService {
     private readonly schedulerService?: SchedulerService,
   ) {}
 
-  async getWorkspace(filters?: { projectId?: string }) {
+  async getWorkspace(filters?: { projectId?: string; repositoryId?: string }) {
     const whereProject = filters?.projectId
       ? { projectId: filters.projectId }
       : {};
+    const whereScope = {
+      ...whereProject,
+      ...(filters?.repositoryId ? { repositoryId: filters.repositoryId } : {}),
+    };
 
     const [
       projects,
@@ -105,7 +109,7 @@ export class QaService {
         },
       }),
       this.prisma.qaTestRun.findMany({
-        where: whereProject,
+        where: whereScope,
         include: {
           project: { select: { id: true, code: true, name: true } },
           repository: { select: { id: true, fullName: true } },
@@ -113,16 +117,17 @@ export class QaService {
           triggeredBy: { select: { id: true, name: true } },
           results: {
             orderBy: [{ status: 'asc' }, { executedAt: 'desc' }],
-            take: 200,
           },
         },
         orderBy: { startedAt: 'desc' },
-        take: 40,
+        take: 100,
       }),
       this.prisma.gitHubWorkflowRun.findMany({
-        where: filters?.projectId
-          ? { repository: { projectId: filters.projectId } }
-          : {},
+        where: filters?.repositoryId
+          ? { repositoryId: filters.repositoryId }
+          : filters?.projectId
+            ? { repository: { projectId: filters.projectId } }
+            : {},
         include: {
           repository: {
             select: {
@@ -134,15 +139,17 @@ export class QaService {
           },
         },
         orderBy: [{ startedAt: 'desc' }, { createdAt: 'desc' }],
-        take: 30,
+        take: 100,
       }),
       this.prisma.discoveredTestCaseVersion.findMany({
         where: {
           isLatestOnBranch: true,
           isDeletedInBranch: false,
-          ...(filters?.projectId
-            ? { discoveredTestCase: { projectId: filters.projectId } }
-            : {}),
+          ...(filters?.repositoryId
+            ? { repositoryId: filters.repositoryId }
+            : filters?.projectId
+              ? { discoveredTestCase: { projectId: filters.projectId } }
+              : {}),
         },
         include: {
           discoveredTestCase: {
@@ -169,7 +176,6 @@ export class QaService {
           },
         },
         orderBy: [{ filePath: 'asc' }, { lineNumber: 'asc' }],
-        take: 500,
       }),
     ]);
 
@@ -392,10 +398,17 @@ Return strict JSON:
       );
     }
 
+    const contextFiles = Array.from(
+      new Set([
+        ...semanticHits.map((h) => h.filePath),
+        ...testFiles.map((f) => f.path),
+      ]),
+    ).slice(0, 12);
+
     return {
       framework: detectedFramework,
       discoveredCount,
-      contextFiles: semanticHits.map((h) => h.filePath),
+      contextFiles,
       suggestions,
     };
   }

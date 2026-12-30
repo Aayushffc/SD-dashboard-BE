@@ -976,6 +976,19 @@ export class GithubService {
 
   async resync(userId: string, repositoryId: string, token?: string | null) {
     const existing = await this.getRepositoryOrThrow(repositoryId);
+    const repoIntelligence = this.getRepoIntelligence();
+    repoIntelligence?.updateSyncProgress?.(existing.id, {
+      status: 'syncing',
+      stage: 1,
+      totalStages: 4,
+      stageLabel: 'Fetching repository metadata, PRs & workflow runs...',
+      detail: existing.fullName,
+      processedFiles: 0,
+      totalFiles: 0,
+      error: null,
+      startedAt: new Date().toISOString(),
+      completedAt: null,
+    });
 
     return this.persistGitHubSync(
       existing.owner,
@@ -1663,6 +1676,156 @@ export class GithubService {
     return project;
   }
 
+  async syncRepositoryReleasesToDashboard(userId: string, repositoryId: string) {
+    const repo = await this.getRepositoryOrThrow(repositoryId);
+    const syncedCount = await this.syncGitHubReleasesToDashboard({
+      userId,
+      repositoryId: repo.id,
+      projectId: repo.projectId,
+      owner: repo.owner,
+      repo: repo.repo,
+      defaultBranch: repo.defaultBranch,
+      throwOnError: true,
+    });
+    return {
+      repositoryId: repo.id,
+      fullName: repo.fullName,
+      syncedCount,
+    };
+  }
+
+  private async syncGitHubReleasesToDashboard(params: {
+    userId: string;
+    repositoryId: string;
+    projectId: string;
+    owner: string;
+    repo: string;
+    defaultBranch: string;
+    explicitToken?: string | null;
+    preferredAccountId?: string | null;
+    throwOnError?: boolean;
+  }): Promise<number> {
+    let attempt: Awaited<ReturnType<GithubService['fetchWithTokenFallback']>> | null = null;
+    try {
+      attempt = await this.fetchWithTokenFallback(
+        params.userId,
+        githubEndpoints.releases(params.owner, params.repo, { perPage: 100, page: 1 }),
+        {
+          explicitToken: params.explicitToken,
+          preferredAccountId: params.preferredAccountId,
+        },
+      );
+    } catch (err) {
+      if (params.throwOnError) throw err;
+      return 0;
+    }
+
+    if (!attempt.response.ok) {
+      if (params.throwOnError) {
+        const msg = await this.buildGitHubErrorMessage(
+          attempt.response,
+          `syncing GitHub releases for ${params.owner}/${params.repo}`,
+          params.owner,
+          Boolean(attempt.tokenUsed),
+        );
+        throw new BadRequestException(msg);
+      }
+      return 0;
+    }
+
+    const rawReleases = (await attempt.response.json()) as Array<{
+      id: number;
+      tag_name: string;
+      name?: string | null;
+      body?: string | null;
+      draft: boolean;
+      prerelease: boolean;
+      html_url: string;
+      published_at?: string | null;
+      created_at: string;
+      target_commitish?: string | null;
+    }>;
+
+    let syncedCount = 0;
+    for (const rel of rawReleases) {
+      if (rel.draft || !rel.tag_name?.trim()) continue;
+      const version = rel.tag_name.trim().replace(/^v(?=\d)/i, '');
+      const environment = rel.prerelease ? 'STAGING' : 'PRODUCTION';
+
+      const existing = await this.prisma.projectRelease.findFirst({
+        where: {
+          projectId: params.projectId,
+          environment,
+          OR: [{ version }, { targetTag: rel.tag_name.trim() }],
+        },
+        select: { id: true },
+      });
+      if (existing) continue;
+
+      const publishedAt = rel.published_at
+        ? new Date(rel.published_at)
+        : new Date(rel.created_at);
+      const releaseTitle = rel.name?.trim() || rel.tag_name.trim();
+      const markdownBody =
+        rel.body?.trim() || `Published from GitHub release \`${rel.tag_name.trim()}\`.`;
+
+      try {
+        const created = await this.prisma.projectRelease.create({
+          data: {
+            projectId: params.projectId,
+            repositoryId: params.repositoryId,
+            name: releaseTitle,
+            version,
+            releaseType: 'MINOR',
+            environment,
+            status: 'PUBLISHED',
+            sourceBranch: rel.target_commitish || params.defaultBranch,
+            targetTag: rel.tag_name.trim(),
+            deploymentUrl: rel.html_url,
+            publishedAt,
+            ownerId: params.userId,
+          },
+        });
+
+        const note = await this.prisma.projectReleaseNote.create({
+          data: {
+            releaseId: created.id,
+            audience: 'INTERNAL',
+            visibility: 'INTERNAL_ONLY',
+            title: `${releaseTitle} Release Notes`,
+            summary: `Synced from GitHub release ${rel.tag_name.trim()}`,
+            markdownContent: markdownBody,
+            versionNumber: 1,
+            isApproved: true,
+            approvedVersion: 1,
+            editedById: params.userId,
+          },
+        });
+
+        await this.prisma.projectReleasePublication.create({
+          data: {
+            releaseId: created.id,
+            noteId: note.id,
+            noteVersion: 1,
+            targetType: 'GITHUB_RELEASE',
+            targetName: `${params.owner}/${params.repo} (${rel.tag_name.trim()})`,
+            status: 'PUBLISHED',
+            idempotencyKey: `gh-sync:${params.repositoryId}:${rel.id}`,
+            externalReleaseId: String(rel.id),
+            externalUrl: rel.html_url,
+            publishedAt,
+            publishedById: params.userId,
+          },
+        });
+        syncedCount += 1;
+      } catch {
+        // Ignore unique conflict on concurrent syncs
+      }
+    }
+
+    return syncedCount;
+  }
+
   private async persistGitHubSync(
     owner: string,
     repo: string,
@@ -1721,6 +1884,15 @@ export class GithubService {
         lastSyncedAt: now,
         projectId: hubProject.id,
       },
+    });
+
+    const repoIntelligence = this.getRepoIntelligence();
+    repoIntelligence?.updateSyncProgress?.(savedRepo.id, {
+      status: 'syncing',
+      stage: 2,
+      totalStages: 4,
+      stageLabel: 'Syncing workflow runs, PRs & GitHub releases...',
+      detail: `${runs.length} runs · ${prs.length} PRs`,
     });
 
     for (const run of runs) {
@@ -1800,7 +1972,27 @@ export class GithubService {
       });
     }
 
+    const releasesSyncedCount = await this.syncGitHubReleasesToDashboard({
+      userId,
+      repositoryId: savedRepo.id,
+      projectId: savedRepo.projectId,
+      owner,
+      repo,
+      defaultBranch: repoJson.default_branch,
+      explicitToken,
+      preferredAccountId,
+    }).catch(() => 0);
+
     let docsImportedCount = 0;
+    repoIntelligence?.updateSyncProgress?.(savedRepo.id, {
+      stage: 3,
+      totalStages: 4,
+      stageLabel: 'Refreshing documentation & queuing code/test scan...',
+      detail:
+        releasesSyncedCount > 0
+          ? `${releasesSyncedCount} new release(s) synced`
+          : null,
+    });
     if (importReadmeToDocs) {
       if (readmeContent) {
         await this.upsertRepoDocument({
@@ -1881,7 +2073,6 @@ export class GithubService {
       }
     }
 
-    const repoIntelligence = this.getRepoIntelligence();
     let indexingQueued = false;
     if (repoIntelligence) {
       indexingQueued = true;
@@ -1897,7 +2088,7 @@ export class GithubService {
             options?.forceFullIndex || !savedRepo.indexedCommitSha
               ? 'full'
               : 'incremental',
-          deep: false,
+          deep: true,
           explicitToken,
         })
         .catch(() => undefined);
@@ -2457,6 +2648,67 @@ export class GithubService {
       page: safePage,
       hasMore: rawCommits.length === 25,
       commits,
+    };
+  }
+
+  async getRepositoryWorkflowRuns(
+    userId: string,
+    repositoryId: string,
+    page = 1,
+    perPage = 15,
+  ) {
+    const repo = await this.getRepositoryOrThrow(repositoryId);
+    const safePage = Math.max(1, Math.floor(page || 1));
+    const safePerPage = Math.min(30, Math.max(5, Math.floor(perPage || 15)));
+    const url = githubEndpoints.runs(repo.owner, repo.repo, safePerPage, safePage);
+    const attempt = await this.fetchWithTokenFallback(userId, url);
+    if (!attempt.response.ok) {
+      const msg = await this.buildGitHubErrorMessage(
+        attempt.response,
+        `loading workflow runs for ${repo.fullName}`,
+        repo.owner,
+        Boolean(attempt.tokenUsed),
+      );
+      throw new BadRequestException(msg);
+    }
+
+    const runsJson = (await attempt.response.json()) as {
+      workflow_runs?: Array<{
+        id: number;
+        name?: string;
+        head_branch?: string;
+        head_sha?: string;
+        event?: string;
+        status?: string;
+        conclusion?: string | null;
+        html_url: string;
+        run_number?: number;
+        run_started_at?: string;
+      }>;
+    };
+
+    const workflowRuns = (runsJson.workflow_runs ?? []).map((run) => ({
+      id: `${repo.id}-${run.id}`,
+      repositoryId: repo.id,
+      githubRunId: String(run.id),
+      name: run.name || 'Workflow',
+      branch: run.head_branch ?? null,
+      commitSha: run.head_sha ? run.head_sha.slice(0, 7) : null,
+      event: run.event ?? null,
+      status: run.status ?? 'unknown',
+      conclusion: run.conclusion ?? null,
+      htmlUrl: run.html_url,
+      runNumber: run.run_number ?? null,
+      startedAt: run.run_started_at ?? null,
+    }));
+
+    return {
+      repositoryId: repo.id,
+      fullName: repo.fullName,
+      page: safePage,
+      perPage: safePerPage,
+      hasMore: workflowRuns.length === safePerPage,
+      workflowRuns,
     };
   }
 

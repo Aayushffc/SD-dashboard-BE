@@ -23,6 +23,9 @@ export const generateTicketsSchema = z
     includeCodeContext: z.boolean().optional().default(true),
     includeDocsContext: z.boolean().optional().default(true),
     includeAzureContext: z.boolean().optional().default(true),
+    includeEpic: z.boolean().optional().default(true),
+    includeFeature: z.boolean().optional().default(true),
+    includeUserStory: z.boolean().optional().default(true),
     ticketGranularity: z
       .enum(['balanced', 'detailed', 'high_level'])
       .optional()
