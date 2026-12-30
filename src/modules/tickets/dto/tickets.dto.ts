@@ -61,9 +61,7 @@ export const ticketTemplateBlueprintSchema = z.object({
   epic: ticketHierarchyBlueprintSchema,
   feature: ticketHierarchyBlueprintSchema,
   story: ticketHierarchyBlueprintSchema,
-  tasks: ticketTaskBlueprintsSchema.refine((tasks) => tasks.some((task) => task.layer === 'FE'), {
-    message: 'Template must include at least one FE task.',
-  }),
+  tasks: ticketTaskBlueprintsSchema,
 });
 
 export const updateTicketTemplateSchema = ticketTemplateBlueprintSchema;

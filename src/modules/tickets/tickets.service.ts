@@ -39,9 +39,7 @@ function parseSavedBlueprint(
 ): TemplateBlueprint | null {
   if (Array.isArray(value)) {
     const legacyTasks = ticketTaskBlueprintsSchema.safeParse(value);
-    if (!legacyTasks.success || !legacyTasks.data.some((task) => task.layer === 'FE')) {
-      return null;
-    }
+    if (!legacyTasks.success) return null;
     return { ...getDefaultTemplateBlueprint(requirementType), tasks: legacyTasks.data };
   }
   const parsed = ticketTemplateBlueprintSchema.safeParse(value);
@@ -77,10 +75,6 @@ export class TicketsService {
     dto: UpdateTicketTemplateDto,
   ): Promise<TicketTemplateView> {
     const requirementType = parseRequirementType(rawRequirementType);
-    if (!dto.tasks.some((task) => task.layer === 'FE')) {
-      throw new BadRequestException('Template must include at least one FE task.');
-    }
-
     const blueprint: TemplateBlueprint = {
       epic: dto.epic,
       feature: dto.feature,

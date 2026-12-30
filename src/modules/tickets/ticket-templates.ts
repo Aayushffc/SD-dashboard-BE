@@ -81,7 +81,7 @@ const BLUEPRINTS_BY_TYPE: Record<TemplateRequirementType, TaskBlueprint[]> = {
     },
     {
       layer: 'QA',
-      titlePattern: 'Verify edge cases & regression for {{code}}',
+      titlePattern: 'Verify edge cases & regression for {{title}}',
       descriptionPattern:
         'Exercise invalid inputs, boundary conditions, and regression paths related to {{title}}.',
       effort: 2,
@@ -123,7 +123,7 @@ const BLUEPRINTS_BY_TYPE: Record<TemplateRequirementType, TaskBlueprint[]> = {
     },
     {
       layer: 'QA',
-      titlePattern: 'Run stability & regression checks for {{code}}',
+      titlePattern: 'Run stability & regression checks for {{title}}',
       descriptionPattern:
         'Confirm no regressions and stable behaviour around {{title}} after the change.',
       effort: 2,
@@ -141,7 +141,7 @@ const BLUEPRINTS_BY_TYPE: Record<TemplateRequirementType, TaskBlueprint[]> = {
     },
     {
       layer: 'BE',
-      titlePattern: 'Add unit & integration tests for {{code}}',
+      titlePattern: 'Add unit & integration tests for {{title}}',
       descriptionPattern:
         'Cover the core behaviour and edge cases of {{title}} with automated tests.',
       effort: 2,
@@ -159,7 +159,7 @@ const BLUEPRINTS_BY_TYPE: Record<TemplateRequirementType, TaskBlueprint[]> = {
       layer: 'QA',
       titlePattern: 'Verify technical behaviour & regression for {{title}}',
       descriptionPattern:
-        'Validate the implementation and guard against regressions across {{code}}.',
+        'Validate the implementation and guard against regressions across {{title}}.',
       effort: 2,
       tags: ['testing', 'regression'],
     },
@@ -175,7 +175,7 @@ const BLUEPRINTS_BY_TYPE: Record<TemplateRequirementType, TaskBlueprint[]> = {
     },
     {
       layer: 'BE',
-      titlePattern: 'Add validation & audit logging for {{code}}',
+      titlePattern: 'Add validation & audit logging for {{title}}',
       descriptionPattern:
         'Validate untrusted input and record auditable events for {{title}}.',
       effort: 3,
@@ -199,7 +199,7 @@ const BLUEPRINTS_BY_TYPE: Record<TemplateRequirementType, TaskBlueprint[]> = {
     },
     {
       layer: 'QA',
-      titlePattern: 'Audit trail & compliance check for {{code}}',
+      titlePattern: 'Audit trail & compliance check for {{title}}',
       descriptionPattern:
         'Confirm audit records and compliance expectations for {{title}} are met.',
       effort: 2,
@@ -318,14 +318,19 @@ export function getDefaultBlueprints(requirementType: TemplateRequirementType): 
 export function getDefaultTemplateBlueprint(
   requirementType: TemplateRequirementType,
 ): TemplateBlueprint {
-  const defaults: HierarchyBlueprint = {
-    titlePattern: '{{title}}',
-    descriptionPattern: '{{description}}',
-  };
   return {
-    epic: { ...defaults },
-    feature: { ...defaults },
-    story: { ...defaults },
+    epic: {
+      titlePattern: '{{title}}',
+      descriptionPattern: 'Epic goal: {{description}}\n\nDeliver {{title}} across the product.',
+    },
+    feature: {
+      titlePattern: 'Feature: {{title}}',
+      descriptionPattern: 'Feature scope: {{description}}\n\nSupports the {{title}} epic.',
+    },
+    story: {
+      titlePattern: 'Story: {{title}}',
+      descriptionPattern: 'User story: {{title}}\n\nValue: {{description}}',
+    },
     tasks: getDefaultBlueprints(requirementType),
   };
 }
@@ -339,6 +344,17 @@ function fillPattern(pattern: string, values: Record<string, string>): string {
 function truncate(text: string, max: number): string {
   const single = text.replace(/\s+/g, ' ').trim();
   return single.length > max ? `${single.slice(0, max - 3)}...` : single;
+}
+
+function truncateMultiline(text: string, max: number): string {
+  const normalized = text
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return normalized.length > max ? `${normalized.slice(0, max - 3)}...` : normalized;
 }
 
 function firstSentence(text: string, max = 160): string {
@@ -490,7 +506,7 @@ export function buildTemplateTickets(
   };
   const renderHierarchy = (item: HierarchyBlueprint) => ({
     title: truncate(fillPattern(item.titlePattern, hierarchyValues), 200),
-    description: truncate(fillPattern(item.descriptionPattern, hierarchyValues), 1200),
+    description: truncateMultiline(fillPattern(item.descriptionPattern, hierarchyValues), 1200),
   });
   const epic = renderHierarchy(blueprint.epic);
   const feature = renderHierarchy(blueprint.feature);

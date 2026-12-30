@@ -105,6 +105,37 @@ describe('TicketsService', () => {
     expect(result.tickets.slice(3).every((ticket) => ticket.tags.includes('REQ'))).toBe(true);
   });
 
+  it('generates distinct default Epic, Feature, and User Story templates', () => {
+    const tickets = buildTemplateTickets({
+      code: 'REQ-8',
+      title: 'Export CSV',
+      description: 'Download the ticket table as a CSV file.',
+      requirementType: 'FUNCTIONAL',
+      priority: 2,
+      acceptanceCriteria: '',
+      areaPath: 'Engineering',
+    });
+
+    expect(tickets[0]).toMatchObject({
+      title: 'Export CSV',
+      description:
+        'Epic goal: Download the ticket table as a CSV file.\n\nDeliver Export CSV across the product.',
+    });
+    expect(tickets[1]).toMatchObject({
+      title: 'Feature: Export CSV',
+      description:
+        'Feature scope: Download the ticket table as a CSV file.\n\nSupports the Export CSV epic.',
+    });
+    expect(tickets[2]).toMatchObject({
+      title: 'Story: Export CSV',
+      description:
+        'User story: Export CSV\n\nValue: Download the ticket table as a CSV file.',
+    });
+    for (const ticket of tickets.slice(0, 3)) {
+      expect(`${ticket.title} ${ticket.description}`).not.toContain('{{');
+    }
+  });
+
   it('normalises user supplied acceptance criteria to bullets on the fixed tree', () => {
     const tickets = buildTemplateTickets({
       code: 'REQ-7',
@@ -250,7 +281,7 @@ describe('TicketsService', () => {
     expect(functional?.blueprint).toEqual(functional?.defaultBlueprint);
   });
 
-  it('saves a custom template, rejects missing FE tasks, and resets to default', async () => {
+  it('saves custom templates without requiring FE tasks and resets to default', async () => {
     const customTasks = [
       {
         layer: 'FE' as const,
@@ -288,20 +319,25 @@ describe('TicketsService', () => {
       }),
     );
 
-    await expect(
-      service.updateTemplate('FUNCTIONAL', {
-        ...customHierarchy,
-        tasks: [
-          {
-            layer: 'BE',
-            titlePattern: 'BE only {{title}}',
-            descriptionPattern: 'No frontend task here',
-            effort: 2,
-            tags: [],
-          },
-        ],
-      }),
-    ).rejects.toBeInstanceOf(BadRequestException);
+    const beOnlyBlueprint = {
+      ...customHierarchy,
+      tasks: [
+        {
+          layer: 'BE' as const,
+          titlePattern: 'BE only {{title}}',
+          descriptionPattern: 'No frontend task here',
+          effort: 2,
+          tags: [],
+        },
+      ],
+    };
+    mockPrisma.ticketTemplate.upsert.mockResolvedValueOnce({
+      requirementType: 'FUNCTIONAL',
+      tasks: beOnlyBlueprint,
+      updatedAt: new Date('2026-12-31T11:30:00.000Z'),
+    });
+    const beOnlySaved = await service.updateTemplate('FUNCTIONAL', beOnlyBlueprint);
+    expect(beOnlySaved.blueprint).toEqual(beOnlyBlueprint);
 
     await expect(
       service.updateTemplate('UNKNOWN', customBlueprint),
@@ -359,7 +395,7 @@ describe('TicketsService', () => {
       azureConnectionId: null,
     });
 
-    const scope = 'Build the checkout layout Wire the payment form into the UI';
+    const scope = 'Build the checkout layout\nWire the payment form into the UI';
     expect(result.tickets[0]).toMatchObject({
       ref: 'EPIC-1',
       title: 'Epic: Checkout redesign (REQ-77)',
