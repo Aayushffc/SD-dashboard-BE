@@ -25,6 +25,7 @@ describe('AzureDevopsService', () => {
       delete: vi.fn(),
     },
     azureWorkItem: {
+      findUnique: vi.fn(),
       findMany: vi.fn(),
       upsert: vi.fn(),
       count: vi.fn(),
@@ -237,5 +238,75 @@ describe('AzureDevopsService', () => {
     });
     expect(fetchSpy).toHaveBeenCalledTimes(3);
     fetchSpy.mockRestore();
+  });
+
+  it('uses backend env PAT when authSource is env-pat even if OAuth accounts exist', async () => {
+    mockPrisma.account.findMany.mockResolvedValue([
+      {
+        provider: 'azure-devops-oauth',
+        providerAccountId: 'oid-1',
+        access_token: 'oauth-token-123',
+        refresh_token: null,
+        expires_at: null,
+      },
+    ]);
+    mockConfigService.get.mockImplementation((key: string) => {
+      if (key === 'integrations.azureDevOpsPat') return 'env-pat-secret';
+      return '';
+    });
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          value: [{ id: 'proj-1', name: 'EngOps' }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+
+    const res = await service.discoverProjects('u1', {
+      organization: 'MechlinTechno',
+      authSource: 'env-pat',
+    });
+
+    expect(res.projects).toHaveLength(1);
+    expect(mockPrisma.account.findMany).not.toHaveBeenCalled();
+    const expectedAuth = `Basic ${Buffer.from(':env-pat-secret').toString('base64')}`;
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://dev.azure.com/MechlinTechno/_apis/projects?api-version=7.1&$top=100',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: expectedAuth }),
+      }),
+    );
+    fetchSpy.mockRestore();
+  });
+
+  it('returns cached fields cleanly in getWorkItemDetail when Azure returns an error', async () => {
+    mockPrisma.azureWorkItem.findUnique.mockResolvedValue({
+      id: 'wi-1',
+      externalId: 404,
+      title: 'Fix login redirect',
+      workItemType: 'Bug',
+      state: 'Active',
+      assignedTo: 'Alex',
+      priority: 1,
+      url: 'https://dev.azure.com/org/proj/_workitems/edit/404',
+      projectId: 'p1',
+      project: {
+        id: 'p1',
+        code: 'ENG',
+        name: 'EngOps',
+        azureConnection: null,
+      },
+    });
+
+    const detail = await service.getWorkItemDetail('u1', 'wi-1');
+    expect(detail).toMatchObject({
+      id: 'wi-1',
+      externalId: 404,
+      title: 'Fix login redirect',
+      liveSynced: false,
+      liveError: 'No Azure DevOps connection found for this project.',
+    });
   });
 });

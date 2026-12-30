@@ -12,6 +12,7 @@ describe('AiController', () => {
     extractUploadedFiles: vi.fn(),
     generateTickets: vi.fn(),
     generateMomFromTranscript: vi.fn(),
+    analyzeProjectBrief: vi.fn(),
   };
 
   const mockAzureDevopsService = {
@@ -55,6 +56,7 @@ describe('AiController', () => {
     await controller.extractFiles(files);
     await controller.generateTickets(user, { projectId: 'p1', requirement: 'Add auth' } as never);
     await controller.generateMom({ transcript: 'Alice: Done.' } as never);
+    await controller.analyzeProjectBrief({ brief: 'Build a SaaS portal with Stripe billing.' } as never);
 
     expect(mockAiService.extractUploadedFiles).toHaveBeenCalledWith(files);
     expect(mockAiService.generateTickets).toHaveBeenCalledWith('u1', {
@@ -63,6 +65,9 @@ describe('AiController', () => {
     });
     expect(mockAiService.generateMomFromTranscript).toHaveBeenCalledWith({
       transcript: 'Alice: Done.',
+    });
+    expect(mockAiService.analyzeProjectBrief).toHaveBeenCalledWith({
+      brief: 'Build a SaaS portal with Stripe billing.',
     });
   });
 

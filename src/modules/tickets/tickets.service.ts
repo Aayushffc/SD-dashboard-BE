@@ -115,7 +115,7 @@ export class TicketsService {
       dto.azureConnectionId
         ? this.prisma.azureDevOpsConnection.findUnique({
             where: { id: dto.azureConnectionId },
-            select: { organization: true, azureProject: true },
+            select: { organization: true, azureProject: true, projectId: true },
           })
         : Promise.resolve(null),
       this.prisma.ticketTemplate.findUnique({ where: { requirementType } }),

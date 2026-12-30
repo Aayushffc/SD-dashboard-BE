@@ -7,6 +7,7 @@ describe('DashboardController', () => {
 
   const mockDashboardService = {
     getOverview: vi.fn(),
+    getActivityLogs: vi.fn(),
   };
 
   beforeEach(async () => {
@@ -27,5 +28,12 @@ describe('DashboardController', () => {
 
     expect(mockDashboardService.getOverview).toHaveBeenCalledTimes(1);
     expect(result).toEqual(overview);
+  });
+
+  it('delegates admin activity logs lookup to DashboardService', async () => {
+    mockDashboardService.getActivityLogs.mockResolvedValue({ activities: [{ id: 'a1' }] });
+    await expect(controller.getActivityLogs()).resolves.toEqual({
+      activities: [{ id: 'a1' }],
+    });
   });
 });

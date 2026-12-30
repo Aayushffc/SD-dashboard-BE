@@ -17,6 +17,7 @@ import {
   addManualChangeSchema,
   approvalDecisionSchema,
   collectChangesSchema,
+  collectPrsIntoReleaseSchema,
   createReleaseFromPrSchema,
   createReleaseSchema,
   createReleaseTemplateSchema,
@@ -30,6 +31,7 @@ import {
   type AddManualChangeDto,
   type ApprovalDecisionDto,
   type CollectChangesDto,
+  type CollectPrsIntoReleaseDto,
   type CreateReleaseDto,
   type CreateReleaseFromPrDto,
   type CreateReleaseTemplateDto,
@@ -107,13 +109,31 @@ export class ReleasesController {
     @CurrentUser() user: RequestUser,
     @Query('branch') branch?: string,
     @Query('prNumber') prNumber?: string,
+    @Query('page') page?: string,
   ) {
     const parsedPr = prNumber ? Number(prNumber) : undefined;
+    const parsedPage = page ? Number(page) : 1;
     return this.releasesService.getLatestMergedPr(
       user.id,
       repoId,
       branch,
       parsedPr && Number.isFinite(parsedPr) ? parsedPr : undefined,
+      Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1,
+    );
+  }
+
+  @RequirePermission('workspace:read')
+  @Get('repositories/:repoId/github-releases')
+  getGitHubReleases(
+    @Param('repoId') repoId: string,
+    @CurrentUser() user: RequestUser,
+    @Query('page') page?: string,
+  ) {
+    const parsedPage = page ? Number(page) : 1;
+    return this.releasesService.getGitHubReleases(
+      user.id,
+      repoId,
+      Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1,
     );
   }
 
@@ -189,6 +209,16 @@ export class ReleasesController {
     @CurrentUser() user: RequestUser,
   ) {
     return this.releasesService.collectChanges(id, body, user.id);
+  }
+
+  @Post(':id/collect-prs')
+  @RequirePermission('release:write')
+  collectPrsIntoRelease(
+    @Param('id') id: string,
+    @Body({ schema: collectPrsIntoReleaseSchema }) body: CollectPrsIntoReleaseDto,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.releasesService.collectPrsIntoRelease(id, body, user.id);
   }
 
   @Post(':id/changes')

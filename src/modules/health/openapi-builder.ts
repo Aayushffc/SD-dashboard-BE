@@ -25,17 +25,8 @@ import {
 import { projectSchema } from '../projects/dto/project.dto.js';
 import {
   aiGenerateQaPlanSchema,
-  createManualRunSchema,
-  createQaDefectSchema,
-  createQaSuiteSchema,
-  createQaTestCaseSchema,
-  pushDefectSchema,
-  qaSignOffSchema,
+  createIssueFromResultSchema,
   triggerCiTestRunSchema,
-  updateQaDefectSchema,
-  updateQaSuiteSchema,
-  updateQaTestCaseSchema,
-  updateTestProfileSchema,
 } from '../qa/dto/qa.dto.js';
 import {
   addManualChangeSchema,
@@ -174,18 +165,9 @@ export function buildOpenApiDocument() {
     UpdateRoleDto: zodToOpenApiSchema(updateRoleSchema),
     SetRolePermissionsDto: zodToOpenApiSchema(setRolePermissionsSchema),
     SetUserRolesDto: zodToOpenApiSchema(setUserRolesSchema),
-    UpdateTestProfileDto: zodToOpenApiSchema(updateTestProfileSchema),
-    CreateQaSuiteDto: zodToOpenApiSchema(createQaSuiteSchema),
-    UpdateQaSuiteDto: zodToOpenApiSchema(updateQaSuiteSchema),
-    CreateQaTestCaseDto: zodToOpenApiSchema(createQaTestCaseSchema),
-    UpdateQaTestCaseDto: zodToOpenApiSchema(updateQaTestCaseSchema),
     AiGenerateQaPlanDto: zodToOpenApiSchema(aiGenerateQaPlanSchema),
-    CreateManualRunDto: zodToOpenApiSchema(createManualRunSchema),
     TriggerCiTestRunDto: zodToOpenApiSchema(triggerCiTestRunSchema),
-    CreateQaDefectDto: zodToOpenApiSchema(createQaDefectSchema),
-    UpdateQaDefectDto: zodToOpenApiSchema(updateQaDefectSchema),
-    PushDefectDto: zodToOpenApiSchema(pushDefectSchema),
-    QaSignOffDto: zodToOpenApiSchema(qaSignOffSchema),
+    CreateIssueFromResultDto: zodToOpenApiSchema(createIssueFromResultSchema),
   };
 
   return {
@@ -505,6 +487,16 @@ export function buildOpenApiDocument() {
               recentProjectReleases: [],
             }),
             '401': error401,
+          },
+        },
+      },
+      '/api/dashboard/activity': {
+        get: {
+          tags: ['Dashboard'],
+          summary: 'List workspace activity log entries (Admin only)',
+          responses: {
+            '200': jsonResponse('Workspace activity logs', { activities: [] }),
+            '403': error401,
           },
         },
       },
@@ -1544,54 +1536,17 @@ export function buildOpenApiDocument() {
       '/api/qa': {
         get: {
           tags: ['Testing & QA'],
-          summary: 'Get Testing & QA workspace (profiles, suites, test cases, runs, defects, quality metrics)',
+          summary: 'Get automated QA workspace (discovered tests, CI runs/results, quality metrics)',
           parameters: [{ name: 'projectId', in: 'query', required: false, schema: { type: 'string' } }],
           responses: { '200': jsonResponse('QA workspace payload', {}) },
-        },
-      },
-      '/api/qa/profiles/{repositoryId}': {
-        patch: {
-          tags: ['Testing & QA'],
-          summary: 'Review, override, and verify a repository test profile',
-          parameters: [{ name: 'repositoryId', in: 'path', required: true, schema: { type: 'string' } }],
-          requestBody: jsonRequestBody('UpdateTestProfileDto', { isVerified: true }),
-          responses: { '200': jsonResponse('Updated test profile', {}) },
-        },
-      },
-      '/api/qa/suites': {
-        post: {
-          tags: ['Testing & QA'],
-          summary: 'Create a QA test suite',
-          requestBody: jsonRequestBody('CreateQaSuiteDto', { projectId: 'proj_1', name: 'Auth Regression' }),
-          responses: { '201': jsonResponse('Created suite', {}) },
-        },
-      },
-      '/api/qa/cases': {
-        post: {
-          tags: ['Testing & QA'],
-          summary: 'Create a QA test case',
-          requestBody: jsonRequestBody('CreateQaTestCaseDto', {
-            projectId: 'proj_1',
-            title: 'Verify login succeeds with valid credentials',
-            expectedResult: 'JWT returned cleanly',
-          }),
-          responses: { '201': jsonResponse('Created test case', {}) },
         },
       },
       '/api/qa/ai-plan': {
         post: {
           tags: ['Testing & QA'],
-          summary: 'Generate AI QA test cases from module, Azure ticket, PR diff, and codebase context',
+          summary: 'Analyze test gaps and generate framework-native automated test snippets',
           requestBody: jsonRequestBody('AiGenerateQaPlanDto', { projectId: 'proj_1', prompt: 'Auth login flow' }),
-          responses: { '200': jsonResponse('Generated test plan', { createdCount: 4 }) },
-        },
-      },
-      '/api/qa/runs/manual': {
-        post: {
-          tags: ['Testing & QA'],
-          summary: 'Record manual QA execution results (case, suite, module, ticket, PR, or regression)',
-          requestBody: jsonRequestBody('CreateManualRunDto', { projectId: 'proj_1', results: [] }),
-          responses: { '201': jsonResponse('Recorded QA run', {}) },
+          responses: { '200': jsonResponse('Generated automated test gap suggestions', { suggestions: [] }) },
         },
       },
       '/api/qa/runs/ci': {
@@ -1601,40 +1556,35 @@ export function buildOpenApiDocument() {
           requestBody: jsonRequestBody('TriggerCiTestRunDto', {
             projectId: 'proj_1',
             repositoryId: 'repo_1',
-            workflowId: '1234',
+            workflowId: 'ci.yml',
             ref: 'main',
           }),
           responses: { '201': jsonResponse('Triggered CI QA run', {}) },
         },
       },
-      '/api/qa/defects': {
+      '/api/qa/repositories/{repositoryId}/ci-runs/sync': {
         post: {
           tags: ['Testing & QA'],
-          summary: 'Log a QA defect with automated failure & commit correlation',
-          requestBody: jsonRequestBody('CreateQaDefectDto', {
-            projectId: 'proj_1',
-            title: 'Login fails on invalid role',
-            description: 'Returns 500 instead of 403',
-          }),
-          responses: { '201': jsonResponse('Created defect', {}) },
+          summary: 'Sync and ingest the latest GitHub Actions CI runs and test reports for a repository',
+          parameters: [{ name: 'repositoryId', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Synced CI runs', { syncedCount: 2 }) },
         },
       },
-      '/api/qa/defects/{id}/push': {
+      '/api/qa/repositories/{repositoryId}/detect-tests': {
         post: {
           tags: ['Testing & QA'],
-          summary: 'Push a QA defect to Azure DevOps (Bug) or GitHub (Issue)',
-          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
-          requestBody: jsonRequestBody('PushDefectDto', { target: 'AZURE_DEVOPS' }),
-          responses: { '200': jsonResponse('Pushed defect', {}) },
+          summary: 'Scan repository Git tree to detect test frameworks, profiles, and individual test cases',
+          parameters: [{ name: 'repositoryId', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': jsonResponse('Detected tests', { discoveredCount: 12, testFilesCount: 4 }) },
         },
       },
-      '/api/qa/releases/{releaseId}/sign-off': {
-        patch: {
+      '/api/qa/results/{resultId}/create-issue': {
+        post: {
           tags: ['Testing & QA'],
-          summary: 'Approve or reject QA quality gate sign-off for a release',
-          parameters: [{ name: 'releaseId', in: 'path', required: true, schema: { type: 'string' } }],
-          requestBody: jsonRequestBody('QaSignOffDto', { qaSignOffStatus: 'PASSED' }),
-          responses: { '200': jsonResponse('Updated release sign-off', {}) },
+          summary: 'Create an Azure DevOps Bug or GitHub Issue directly from a failed CI test result',
+          parameters: [{ name: 'resultId', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonRequestBody('CreateIssueFromResultDto', { target: 'AZURE_DEVOPS' }),
+          responses: { '200': jsonResponse('Created tracker issue', {}) },
         },
       },
     },

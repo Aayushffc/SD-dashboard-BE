@@ -12,6 +12,7 @@ describe('DashboardService', () => {
     azureWorkItem: { count: vi.fn() },
     document: { count: vi.fn() },
     projectRelease: { findMany: vi.fn() },
+    activityLog: { findMany: vi.fn() },
   };
 
   beforeEach(async () => {
@@ -43,15 +44,11 @@ describe('DashboardService', () => {
     });
   });
 
-  it('handles an empty dashboard', async () => {
-    mockPrisma.project.findMany.mockResolvedValue([]);
-    mockPrisma.repositoryConnection.count.mockResolvedValue(0);
-    mockPrisma.gitHubWorkflowRun.findMany.mockResolvedValue([]);
-    mockPrisma.azureWorkItem.count.mockResolvedValue(0);
-    mockPrisma.document.count.mockResolvedValue(0);
-    mockPrisma.projectRelease.findMany.mockResolvedValue([]);
+  it('returns admin activity logs ordered by latest', async () => {
+    mockPrisma.activityLog.findMany.mockResolvedValue([{ id: 'act1', action: 'DELIVERY_SENT' }]);
 
-    const result = await service.getOverview();
-
+    const result = await service.getActivityLogs();
+    expect(result.activities).toHaveLength(1);
+    expect(mockPrisma.activityLog.findMany).toHaveBeenCalled();
   });
 });

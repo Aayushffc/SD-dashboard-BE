@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto';
 import {
   BadRequestException,
-  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { PrRiskLevel } from '@prisma/client';
+import { getGroqConfig, requestGroqChatCompletion } from '../../common/ai/groq-client.js';
+import { githubEndpoints } from '../../common/github/github-client.js';
 import type { RequestUser } from '../../common/interfaces/request-user.interface.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import type { ProposeDocPrDto } from './dto/github.dto.js';
@@ -22,14 +23,6 @@ function isMarkdownPath(filePath: string): boolean {
   return /\.(md|mdx|markdown)$/i.test(filePath.trim());
 }
 
-function encodeGitHubPath(filePath: string): string {
-  return filePath
-    .split('/')
-    .filter(Boolean)
-    .map((segment) => encodeURIComponent(segment))
-    .join('/');
-}
-
 @Injectable()
 export class RepoWorkspaceService {
   private readonly logger = new Logger(RepoWorkspaceService.name);
@@ -41,68 +34,156 @@ export class RepoWorkspaceService {
     private readonly repoIntelligence: RepoIntelligenceService,
   ) {}
 
-  private getGroqConfig() {
-    const apiKey =
-      this.configService.get<string>('integrations.groqApiKey')?.trim() || '';
-    const model =
-      this.configService.get<string>('integrations.groqModel')?.trim() ||
-      'openai/gpt-oss-120b';
-    return { apiKey, model };
-  }
-
   async getFullWorkspace(userId: string, repositoryId: string) {
-    const [intelligence, repoDetails, commits, pullRequests, workflowRuns, testProfile, depEdges, hubDocuments] =
-      await Promise.all([
-        this.repoIntelligence.getRepositoryIntelligence(userId, repositoryId),
-        this.githubService.getRepoDetails(userId, repositoryId).catch(() => null),
-        this.prisma.repoCommit.findMany({
-          where: { repositoryId },
-          orderBy: [{ committedAt: 'desc' }, { createdAt: 'desc' }],
-          take: 40,
-        }),
-        this.prisma.gitHubPullRequest.findMany({
-          where: { repositoryId },
-          orderBy: [{ updatedAt: 'desc' }, { prNumber: 'desc' }],
-          take: 40,
-        }),
-        this.prisma.gitHubWorkflowRun.findMany({
-          where: { repositoryId },
-          orderBy: [{ startedAt: 'desc' }, { createdAt: 'desc' }],
-          take: 30,
-        }),
-        this.prisma.repoTestProfile.findUnique({ where: { repositoryId } }),
-        this.prisma.repoFileDependency.findMany({
-          where: { repositoryId, targetFileId: { not: null } },
-          take: 250,
-          select: {
-            id: true,
-            rawImport: true,
-            isTestLink: true,
-            sourceFile: { select: { path: true, fileType: true } },
-            targetFile: { select: { path: true, fileType: true } },
+    const intelligence = await this.repoIntelligence.getRepositoryIntelligence(
+      userId,
+      repositoryId,
+    );
+
+    const [
+      repoDetails,
+      commits,
+      pullRequests,
+      workflowRuns,
+      testProfile,
+      depEdges,
+      hubDocuments,
+      projectRepositories,
+      discoveredVersions,
+    ] = await Promise.all([
+      this.githubService.getRepoDetails(userId, repositoryId).catch(() => null),
+      this.prisma.repoCommit.findMany({
+        where: { repositoryId },
+        orderBy: [{ committedAt: 'desc' }, { createdAt: 'desc' }],
+        take: 40,
+      }),
+      this.prisma.gitHubPullRequest.findMany({
+        where: { repositoryId },
+        orderBy: [{ prNumber: 'desc' }],
+        take: 40,
+      }),
+      this.prisma.gitHubWorkflowRun.findMany({
+        where: { repositoryId },
+        orderBy: [{ startedAt: 'desc' }, { createdAt: 'desc' }],
+        take: 30,
+      }),
+      this.prisma.repoTestProfile.findUnique({ where: { repositoryId } }),
+      this.prisma.repoFileDependency.findMany({
+        where: { repositoryId, targetFileId: { not: null } },
+        take: 250,
+        select: {
+          id: true,
+          rawImport: true,
+          isTestLink: true,
+          sourceFile: { select: { path: true, fileType: true } },
+          targetFile: { select: { path: true, fileType: true } },
+        },
+      }),
+      this.prisma.document.findMany({
+        where: { repositoryId },
+        orderBy: { updatedAt: 'desc' },
+        select: {
+          id: true,
+          title: true,
+          slug: true,
+          filePath: true,
+          branch: true,
+          content: true,
+          importedContent: true,
+          syncStatus: true,
+          prNumber: true,
+          prUrl: true,
+          prBranch: true,
+          prUpdatedAt: true,
+          version: true,
+          updatedAt: true,
+        },
+      }),
+      this.prisma.repositoryConnection.findMany({
+        where: { projectId: intelligence.repository.projectId },
+        orderBy: { fullName: 'asc' },
+        select: {
+          id: true,
+          fullName: true,
+          defaultBranch: true,
+          language: true,
+        },
+      }),
+      this.prisma.discoveredTestCaseVersion.findMany({
+        where: {
+          repositoryId,
+          isLatestOnBranch: true,
+          isDeletedInBranch: false,
+        },
+        include: {
+          discoveredTestCase: {
+            select: {
+              id: true,
+              externalKey: true,
+              frameworkConfidence: true,
+              isParameterized: true,
+              testResults: {
+                orderBy: { executedAt: 'desc' },
+                take: 1,
+                select: {
+                  status: true,
+                  durationMs: true,
+                  executedAt: true,
+                },
+              },
+            },
           },
+        },
+        orderBy: [{ filePath: 'asc' }, { lineNumber: 'asc' }],
+        take: 400,
+      }),
+    ]);
+
+    // Reconcile any PR_OPEN documents whose GitHub PR was merged/closed
+    const openPrDocs = hubDocuments.filter(
+      (d) => d.syncStatus === 'PR_OPEN' && d.prNumber,
+    );
+    if (openPrDocs.length > 0) {
+      await Promise.all(
+        openPrDocs.map(async (doc) => {
+          const matchedPr = pullRequests.find(
+            (p) => p.prNumber === doc.prNumber,
+          );
+          let resolvedState = matchedPr?.state.toLowerCase();
+          if (!resolvedState || resolvedState === 'open') {
+            try {
+              const prRes = await this.githubService.fetchGitHubApi(
+                userId,
+                githubEndpoints.pull(
+                  intelligence.repository.owner,
+                  intelligence.repository.repo,
+                  doc.prNumber!,
+                ),
+              );
+              if (prRes.response.ok) {
+                const json = (await prRes.response.json()) as {
+                  state?: string;
+                  merged_at?: string | null;
+                };
+                resolvedState = json.merged_at
+                  ? 'merged'
+                  : json.state?.toLowerCase();
+              }
+            } catch {
+              // ignore transient GitHub error
+            }
+          }
+          if (resolvedState === 'merged' || resolvedState === 'closed') {
+            const nextStatus = resolvedState === 'merged' ? 'SYNCED' : 'LOCAL';
+            doc.syncStatus = nextStatus;
+            await this.prisma.document.update({
+              where: { id: doc.id },
+              data: { syncStatus: nextStatus, prUpdatedAt: new Date() },
+            });
+          }
         }),
-        this.prisma.document.findMany({
-          where: { repositoryId },
-          orderBy: { updatedAt: 'desc' },
-          select: {
-            id: true,
-            title: true,
-            slug: true,
-            filePath: true,
-            branch: true,
-            content: true,
-            importedContent: true,
-            syncStatus: true,
-            prNumber: true,
-            prUrl: true,
-            prBranch: true,
-            prUpdatedAt: true,
-            version: true,
-            updatedAt: true,
-          },
-        }),
-      ]);
+      );
+    }
 
     const inboundCounts = new Map<string, number>();
     const edges = depEdges
@@ -110,7 +191,10 @@ export class RepoWorkspaceService {
       .map((e) => {
         const targetPath = e.targetFile!.path;
         if (!e.isTestLink) {
-          inboundCounts.set(targetPath, (inboundCounts.get(targetPath) ?? 0) + 1);
+          inboundCounts.set(
+            targetPath,
+            (inboundCounts.get(targetPath) ?? 0) + 1,
+          );
         }
         return {
           id: e.id,
@@ -132,14 +216,37 @@ export class RepoWorkspaceService {
 
     return {
       repository: intelligence.repository,
+      projectRepositories,
       freshness: intelligence.freshness,
       summary: {
         ...intelligence.summary,
         testFilesCount: testFiles.length,
         commitsCount: commits.length,
-        openPrCount: pullRequests.filter((p) => p.state.toLowerCase() === 'open').length,
+        openPrCount: pullRequests.filter(
+          (p) => p.state.toLowerCase() === 'open',
+        ).length,
         workflowsCount: repoDetails?.workflows.length ?? 0,
       },
+      discoveredTests: discoveredVersions.map((v) => ({
+        id: v.discoveredTestCase.id,
+        versionId: v.id,
+        externalKey: v.discoveredTestCase.externalKey,
+        title: v.title,
+        suitePath: v.suitePath,
+        fullTitle: v.fullTitle,
+        filePath: v.filePath,
+        lineNumber: v.lineNumber,
+        endLine: v.endLine,
+        framework: v.framework,
+        frameworkConfidence: v.discoveredTestCase.frameworkConfidence,
+        testCategory: v.testCategory,
+        modifier: v.modifier,
+        isParameterized: v.discoveredTestCase.isParameterized,
+        branch: v.branch,
+        commitSha: v.commitSha,
+        discoveredAt: v.discoveredAt,
+        latestResult: v.discoveredTestCase.testResults[0] ?? null,
+      })),
       files: intelligence.files,
       symbols: intelligence.symbols,
       testMappings: intelligence.testMappings,
@@ -158,11 +265,10 @@ export class RepoWorkspaceService {
       dependencies: {
         edges,
         topHubs,
-        externalPackages:
-          (testProfile?.dependenciesJson as {
-            dependencies?: Record<string, string>;
-            devDependencies?: Record<string, string>;
-          } | null) ?? { dependencies: {}, devDependencies: {} },
+        externalPackages: (testProfile?.dependenciesJson as {
+          dependencies?: Record<string, string>;
+          devDependencies?: Record<string, string>;
+        } | null) ?? { dependencies: {}, devDependencies: {} },
       },
       hubDocuments,
     };
@@ -171,7 +277,13 @@ export class RepoWorkspaceService {
   async askCodebase(repositoryId: string, question: string) {
     const repo = await this.prisma.repositoryConnection.findUnique({
       where: { id: repositoryId },
-      select: { id: true, fullName: true, projectId: true, description: true, language: true },
+      select: {
+        id: true,
+        fullName: true,
+        projectId: true,
+        description: true,
+        language: true,
+      },
     });
     if (!repo) {
       throw new NotFoundException('Connected repository not found.');
@@ -224,22 +336,21 @@ export class RepoWorkspaceService {
       .map((e) => `${e.sourceFile.path} -> ${e.targetFile!.path}`);
 
     const uniqueTraceChain = Array.from(new Set(traceEdges)).slice(0, 14);
-    const { apiKey, model } = this.getGroqConfig();
+    const { apiKey, model } = getGroqConfig(this.configService);
 
     if (apiKey && searchHits.length > 0) {
-      try {
-        const contextText = searchHits
-          .map(
-            (h, idx) =>
-              `[${idx + 1}] ${h.filePath}:${h.startLine}-${h.endLine}${
-                h.symbolName ? ` (${h.symbolName})` : ''
-              }\nRelated docs: ${h.relatedDocs.join(', ') || 'none'}\nRelated tests: ${
-                h.relatedTests.join(', ') || 'none'
-              }\n${h.content.slice(0, 800)}`,
-          )
-          .join('\n\n');
+      const contextText = searchHits
+        .map(
+          (h, idx) =>
+            `[${idx + 1}] ${h.filePath}:${h.startLine}-${h.endLine}${
+              h.symbolName ? ` (${h.symbolName})` : ''
+            }\nRelated docs: ${h.relatedDocs.join(', ') || 'none'}\nRelated tests: ${
+              h.relatedTests.join(', ') || 'none'
+            }\n${h.content.slice(0, 800)}`,
+        )
+        .join('\n\n');
 
-        const prompt = `You are explaining the repository "${repo.fullName}" to an engineering team.
+      const prompt = `You are explaining the repository "${repo.fullName}" to an engineering team.
 Question: ${question}
 
 Dependency edges discovered in code:
@@ -249,7 +360,10 @@ Endpoints / Models in matched files:
 ${
   relatedSymbols
     .filter((s) => s.kind === 'ROUTE' || s.kind === 'MODEL')
-    .map((s) => `- ${s.routeMethod ? `${s.routeMethod} ${s.routePath}` : s.kind} ${s.name} (${s.filePath}:${s.startLine})`)
+    .map(
+      (s) =>
+        `- ${s.routeMethod ? `${s.routeMethod} ${s.routePath}` : s.kind} ${s.name} (${s.filePath}:${s.startLine})`,
+    )
     .join('\n') || 'None'
 }
 
@@ -258,57 +372,91 @@ ${contextText}
 
 Provide a clear, accurate technical explanation citing exact file paths and line numbers from the snippets above. Trace the module/request flow cleanly (e.g. route -> controller -> service -> model) when relevant. Do not invent files not shown above.`;
 
-        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${apiKey}`,
-          },
-          body: JSON.stringify({
-            model,
-            temperature: 0.2,
-            max_tokens: 900,
-            messages: [{ role: 'user', content: prompt }],
-          }),
-        });
+      const completion = await requestGroqChatCompletion({
+        apiKey,
+        model,
+        temperature: 0.2,
+        maxTokens: 900,
+        messages: [{ role: 'user', content: prompt }],
+      });
 
-        if (res.ok) {
-          const json = (await res.json()) as {
-            choices?: Array<{ message?: { content?: string } }>;
-          };
-          const answer = json.choices?.[0]?.message?.content?.trim();
-          if (answer) {
-            return {
-              answer,
-              traceChain: uniqueTraceChain,
-              sources: searchHits,
-              usedAi: true,
-            };
-          }
-        }
-      } catch (err) {
-        this.logger.warn(
-          `Groq askCodebase error: ${err instanceof Error ? err.message : 'unknown'}`,
-        );
+      if (completion.ok) {
+        return {
+          answer: completion.content,
+          traceChain: uniqueTraceChain,
+          sources: searchHits,
+          usedAi: true,
+        };
       }
+      this.logger.warn(`Groq askCodebase error: ${completion.error}`);
+    }
+
+    if (searchHits.length === 0) {
+      const terms = question
+        .toLowerCase()
+        .split(/[^a-z0-9_./-]+/i)
+        .filter((t) => t.length >= 2)
+        .slice(0, 6);
+      const pathMatches =
+        terms.length > 0
+          ? await this.prisma.repoIndexedFile.findMany({
+              where: {
+                repositoryId,
+                isDeleted: false,
+                OR: terms.map((t) => ({
+                  path: { contains: t, mode: 'insensitive' as const },
+                })),
+              },
+              take: 8,
+              orderBy: { path: 'asc' },
+              select: { id: true, path: true, fileType: true },
+            })
+          : [];
+
+      const treeSources = pathMatches.map((f) => ({
+        id: f.id,
+        repositoryId,
+        repositoryName: repo.fullName,
+        filePath: f.path,
+        chunkType: f.fileType,
+        symbolName: null,
+        startLine: 1,
+        endLine: 1,
+        content: `File path match in ${repo.fullName}: ${f.path}. Open it in Code Explorer to inspect live from GitHub, or run Deep Index for AI Search to search inside file contents.`,
+        score: 0.5,
+        relatedDocs: [] as string[],
+        relatedTests: [] as string[],
+      }));
+
+      return {
+        answer:
+          treeSources.length > 0
+            ? `Matching file paths in ${repo.fullName} (click files in Code Explorer to view live from GitHub; run Deep Index for AI Search to search inside file contents):\n` +
+              treeSources.map((s) => `- ${s.filePath}`).join('\n')
+            : `No matches found for "${question}" yet. Run Deep Index for AI Search if you want full-code & symbol search.`,
+        traceChain: [],
+        sources: treeSources,
+        usedAi: false,
+      };
     }
 
     const fallbackSummary =
-      searchHits.length === 0
-        ? `No indexed matches found for "${question}" yet. Run repository indexing first so files, symbols, and search embeddings are populated.`
-        : `Top relevant files for "${question}" in ${repo.fullName}:\n` +
-          searchHits
-            .slice(0, 5)
-            .map(
-              (h) =>
-                `- ${h.filePath}:${h.startLine}-${h.endLine}${
-                  h.symbolName ? ` (${h.symbolName})` : ''
-                }`,
-            )
-            .join('\n') +
-          (uniqueTraceChain.length > 0
-            ? `\n\nDependency flow:\n${uniqueTraceChain.slice(0, 6).map((e) => `- ${e}`).join('\n')}`
-            : '');
+      `Top relevant files for "${question}" in ${repo.fullName}:\n` +
+      searchHits
+        .slice(0, 5)
+        .map(
+          (h) =>
+            `- ${h.filePath}:${h.startLine}-${h.endLine}${
+              h.symbolName ? ` (${h.symbolName})` : ''
+            }`,
+        )
+        .join('\n') +
+      (uniqueTraceChain.length > 0
+        ? `\n\nDependency flow:\n${uniqueTraceChain
+            .slice(0, 6)
+            .map((e) => `- ${e}`)
+            .join('\n')}`
+        : '');
 
     return {
       answer: fallbackSummary,
@@ -335,19 +483,23 @@ Provide a clear, accurate technical explanation citing exact file paths and line
       where: { repositoryId_prNumber: { repositoryId, prNumber } },
     });
     if (!pr) {
-      throw new NotFoundException(`Pull request #${prNumber} not found in this repository.`);
+      throw new NotFoundException(
+        `Pull request #${prNumber} not found in this repository.`,
+      );
     }
 
     let changedFiles = pr.changedFiles ?? [];
     let description = pr.description ?? '';
 
     if (changedFiles.length === 0 || !description) {
-      const baseUrl = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
       const [prRes, filesRes] = await Promise.all([
-        this.githubService.fetchGitHubApi(userId, `${baseUrl}/pulls/${prNumber}`),
         this.githubService.fetchGitHubApi(
           userId,
-          `${baseUrl}/pulls/${prNumber}/files?per_page=60`,
+          githubEndpoints.pull(repo.owner, repo.repo, prNumber),
+        ),
+        this.githubService.fetchGitHubApi(
+          userId,
+          githubEndpoints.pullFiles(repo.owner, repo.repo, prNumber, 60),
         ),
       ]);
       if (prRes.response.ok) {
@@ -365,7 +517,13 @@ Provide a clear, accurate technical explanation citing exact file paths and line
       changedFiles.length > 0
         ? this.prisma.repoCodeSymbol.findMany({
             where: { repositoryId, filePath: { in: changedFiles } },
-            select: { filePath: true, name: true, kind: true, routeMethod: true, routePath: true },
+            select: {
+              filePath: true,
+              name: true,
+              kind: true,
+              routeMethod: true,
+              routePath: true,
+            },
           })
         : Promise.resolve([]),
       changedFiles.length > 0
@@ -443,22 +601,37 @@ Provide a clear, accurate technical explanation citing exact file paths and line
         : 'LOW';
 
     const recommendedTests = new Set<string>();
-    if (existingTests.length === 0 && changedFiles.some((f) => /\.(ts|tsx|js|jsx|py|go)$/i.test(f))) {
-      recommendedTests.add('Add unit tests covering the modified functions/services');
+    if (
+      existingTests.length === 0 &&
+      changedFiles.some((f) => /\.(ts|tsx|js|jsx|py|go)$/i.test(f))
+    ) {
+      recommendedTests.add(
+        'Add unit tests covering the modified functions/services',
+      );
     } else if (existingTests.length > 0) {
-      recommendedTests.add(`Run existing mapped tests (${existingTests.slice(0, 3).join(', ')})`);
+      recommendedTests.add(
+        `Run existing mapped tests (${existingTests.slice(0, 3).join(', ')})`,
+      );
     }
     if (symbols.some((s) => s.kind === 'ROUTE')) {
-      recommendedTests.add('API integration & RBAC permission checks for modified endpoints');
+      recommendedTests.add(
+        'API integration & RBAC permission checks for modified endpoints',
+      );
     }
     if (changedFiles.some((f) => highRiskPattern.test(f))) {
-      recommendedTests.add('Authentication, authorization, and security regression tests');
+      recommendedTests.add(
+        'Authentication, authorization, and security regression tests',
+      );
     }
     if (changedFiles.some((f) => /\.(tsx|jsx|css)$/i.test(f))) {
-      recommendedTests.add('UI component & end-to-end Playwright flow verification');
+      recommendedTests.add(
+        'UI component & end-to-end Playwright flow verification',
+      );
     }
     if (relatedDocs.length > 0) {
-      recommendedTests.add(`Review documentation updates (${relatedDocs.slice(0, 2).join(', ')})`);
+      recommendedTests.add(
+        `Review documentation updates (${relatedDocs.slice(0, 2).join(', ')})`,
+      );
     }
 
     let analysisSummary =
@@ -467,27 +640,31 @@ Provide a clear, accurate technical explanation citing exact file paths and line
         ? `Found ${existingTests.length} existing linked test file(s).`
         : 'No directly linked test files detected for these files.');
 
-    const { apiKey, model } = this.getGroqConfig();
+    const { apiKey, model } = getGroqConfig(this.configService);
     if (apiKey && changedFiles.length > 0) {
       try {
-        const aiRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${apiKey}`,
-          },
-          body: JSON.stringify({
-            model,
-            temperature: 0.15,
-            response_format: { type: 'json_object' },
-            messages: [
-              {
-                role: 'user',
-                content: `Analyze PR #${prNumber} in "${repo.fullName}".
+        const completion = await requestGroqChatCompletion({
+          apiKey,
+          model,
+          temperature: 0.15,
+          jsonMode: true,
+          messages: [
+            {
+              role: 'user',
+              content: `Analyze PR #${prNumber} in "${repo.fullName}".
 Title: ${pr.title}
 Description: ${description.slice(0, 1200) || 'None'}
 Changed files: ${changedFiles.slice(0, 30).join(', ')}
-Affected symbols/routes: ${symbols.slice(0, 20).map((s) => s.routePath ? `${s.routeMethod} ${s.routePath}` : `${s.kind} ${s.name}`).join(', ') || 'None'}
+Affected symbols/routes: ${
+                symbols
+                  .slice(0, 20)
+                  .map((s) =>
+                    s.routePath
+                      ? `${s.routeMethod} ${s.routePath}`
+                      : `${s.kind} ${s.name}`,
+                  )
+                  .join(', ') || 'None'
+              }
 Existing tests: ${existingTests.join(', ') || 'None'}
 Related docs: ${relatedDocs.join(', ') || 'None'}
 
@@ -497,37 +674,33 @@ Return JSON:
   "summary": "2-3 concise sentences explaining the change, impact, and key risks",
   "recommendedTests": ["3 to 5 concise recommended test suites or verification checks"]
 }`,
-              },
-            ],
-          }),
+            },
+          ],
         });
-        if (aiRes.ok) {
-          const json = (await aiRes.json()) as {
-            choices?: Array<{ message?: { content?: string } }>;
+        if (completion.ok) {
+          const parsed = JSON.parse(completion.content) as {
+            riskLevel?: string;
+            summary?: string;
+            recommendedTests?: string[];
           };
-          const rawContent = json.choices?.[0]?.message?.content;
-          if (rawContent) {
-            const parsed = JSON.parse(rawContent) as {
-              riskLevel?: string;
-              summary?: string;
-              recommendedTests?: string[];
-            };
-            if (
-              parsed.riskLevel === 'LOW' ||
-              parsed.riskLevel === 'MEDIUM' ||
-              parsed.riskLevel === 'HIGH'
-            ) {
-              riskLevel = parsed.riskLevel;
-            }
-            if (parsed.summary?.trim()) {
-              analysisSummary = parsed.summary.trim();
-            }
-            if (Array.isArray(parsed.recommendedTests) && parsed.recommendedTests.length > 0) {
-              recommendedTests.clear();
-              for (const rec of parsed.recommendedTests.slice(0, 6)) {
-                if (typeof rec === 'string' && rec.trim()) {
-                  recommendedTests.add(rec.trim());
-                }
+          if (
+            parsed.riskLevel === 'LOW' ||
+            parsed.riskLevel === 'MEDIUM' ||
+            parsed.riskLevel === 'HIGH'
+          ) {
+            riskLevel = parsed.riskLevel;
+          }
+          if (parsed.summary?.trim()) {
+            analysisSummary = parsed.summary.trim();
+          }
+          if (
+            Array.isArray(parsed.recommendedTests) &&
+            parsed.recommendedTests.length > 0
+          ) {
+            recommendedTests.clear();
+            for (const rec of parsed.recommendedTests.slice(0, 6)) {
+              if (typeof rec === 'string' && rec.trim()) {
+                recommendedTests.add(rec.trim());
               }
             }
           }
@@ -569,7 +742,13 @@ Return JSON:
 
     const repo = await this.prisma.repositoryConnection.findUnique({
       where: { id: repositoryId },
-      select: { id: true, owner: true, repo: true, defaultBranch: true, docSyncMode: true },
+      select: {
+        id: true,
+        owner: true,
+        repo: true,
+        defaultBranch: true,
+        docSyncMode: true,
+      },
     });
     if (!repo) {
       throw new NotFoundException('Connected repository not found.');
@@ -578,9 +757,7 @@ Return JSON:
     const cleanPath = filePath.replace(/^\/+/, '');
     const res = await this.githubService.fetchGitHubApi(
       userId,
-      `https://api.github.com/repos/${repo.owner}/${repo.repo}/contents/${encodeGitHubPath(
-        cleanPath,
-      )}?ref=${encodeURIComponent(repo.defaultBranch)}`,
+      githubEndpoints.contents(repo.owner, repo.repo, cleanPath, repo.defaultBranch),
     );
 
     let githubContent = '';
@@ -593,9 +770,10 @@ Return JSON:
       };
       githubSha = json.sha ?? null;
       if (json.content && json.encoding === 'base64') {
-        githubContent = Buffer.from(json.content.replace(/\n/g, ''), 'base64').toString(
-          'utf8',
-        );
+        githubContent = Buffer.from(
+          json.content.replace(/\n/g, ''),
+          'base64',
+        ).toString('utf8');
       }
     }
 
@@ -635,7 +813,6 @@ Return JSON:
         repo: true,
         fullName: true,
         defaultBranch: true,
-        docSyncMode: true,
         projectId: true,
       },
     });
@@ -643,98 +820,22 @@ Return JSON:
       throw new NotFoundException('Connected repository not found.');
     }
 
-    if (repo.docSyncMode === 'READ_ONLY') {
-      throw new ForbiddenException(
-        'Documentation handling is set to Import-only. Switch to Sync with Hub or PR-based in Configuration.',
-      );
-    }
-    if (
-      repo.docSyncMode === 'RESTRICTED' &&
-      !(user.permissions ?? []).includes('settings:manage')
-    ) {
-      throw new ForbiddenException(
-        'Only Admins (settings:manage) can propose documentation changes in Restricted mode.',
-      );
-    }
-
-    const baseTitle =
-      dto.title?.trim() || `${repo.repo} — ${cleanPath}`;
+    const baseTitle = dto.title?.trim() || `${repo.repo} — ${cleanPath}`;
     const slugBase = `${repo.repo}-${cleanPath}`
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '')
       .slice(0, 64);
 
-    if (repo.docSyncMode === 'LOCAL_ONLY') {
-      const existing = dto.documentId
-        ? await this.prisma.document.findUnique({ where: { id: dto.documentId } })
-        : await this.prisma.document.findFirst({
-            where: { repositoryId, filePath: cleanPath },
-          });
-
-      const doc = existing
-        ? await this.prisma.document.update({
-            where: { id: existing.id },
-            data: {
-              title: baseTitle,
-              content: dto.content,
-              syncStatus: 'MODIFIED',
-              version: existing.version + 1,
-              revisions: {
-                create: {
-                  version: existing.version + 1,
-                  content: dto.content,
-                  summary: dto.summary || 'Updated locally in EngOps Hub',
-                  editedById: userId,
-                },
-              },
-            },
-          })
-        : await this.prisma.document.create({
-            data: {
-              title: baseTitle,
-              slug: `${slugBase}-${Date.now().toString(36).slice(-4)}`,
-              category: 'INTEGRATION_DOCUMENTATION',
-              content: dto.content,
-              projectId: repo.projectId,
-              repositoryId: repo.id,
-              filePath: cleanPath,
-              branch: repo.defaultBranch,
-              syncStatus: 'MODIFIED',
-              authorId: userId,
-              revisions: {
-                create: {
-                  version: 1,
-                  content: dto.content,
-                  summary: dto.summary || 'Created locally in EngOps Hub',
-                  editedById: userId,
-                },
-              },
-            },
-          });
-
-      return {
-        mode: 'LOCAL_ONLY' as const,
-        documentId: doc.id,
-        syncStatus: doc.syncStatus,
-        prNumber: null,
-        prUrl: null,
-        prBranch: null,
-      };
-    }
-
-    // PR_BASED (or Admin in RESTRICTED): create docs branch -> commit .md -> open GitHub PR
-    const baseApi = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
+    // Always propose documentation edits through a dedicated docs branch & GitHub PR
     const [refRes, fileRes] = await Promise.all([
       this.githubService.fetchGitHubApi(
         userId,
-        `${baseApi}/git/ref/heads/${encodeURIComponent(repo.defaultBranch)}`,
+        githubEndpoints.gitRef(repo.owner, repo.repo, repo.defaultBranch),
       ),
       this.githubService.fetchGitHubApi(
         userId,
-        `${baseApi}/contents/${encodeGitHubPath(cleanPath)}?ref=${encodeURIComponent(
-          repo.defaultBranch,
-        )}`,
+        githubEndpoints.contents(repo.owner, repo.repo, cleanPath, repo.defaultBranch),
       ),
     ]);
 
@@ -748,7 +849,9 @@ Return JSON:
     };
     const baseHeadSha = refJson.object?.sha;
     if (!baseHeadSha) {
-      throw new BadRequestException('Failed to resolve base branch commit SHA.');
+      throw new BadRequestException(
+        'Failed to resolve base branch commit SHA.',
+      );
     }
 
     let existingFileSha: string | undefined;
@@ -771,7 +874,7 @@ Return JSON:
     const prBranch = `docs/${slugBase.slice(0, 36)}-${Date.now().toString(36).slice(-4)}`;
     const createBranchRes = await this.githubService.fetchGitHubApi(
       userId,
-      `${baseApi}/git/refs`,
+      githubEndpoints.gitRefs(repo.owner, repo.repo),
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -792,7 +895,7 @@ Return JSON:
       dto.summary?.trim() || `docs: update ${cleanPath} from EngOps Hub`;
     const putFileRes = await this.githubService.fetchGitHubApi(
       userId,
-      `${baseApi}/contents/${encodeGitHubPath(cleanPath)}`,
+      githubEndpoints.contents(repo.owner, repo.repo, cleanPath),
       {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -813,7 +916,8 @@ Return JSON:
 
     const prTitle = dto.title?.trim() || `docs: update ${cleanPath}`;
     const prBody = [
-      dto.summary?.trim() || `Documentation update proposed from EngOps Hub for \`${cleanPath}\`.`,
+      dto.summary?.trim() ||
+        `Documentation update proposed from EngOps Hub for \`${cleanPath}\`.`,
       '',
       `Proposed by: ${user.name || user.email}`,
       '_Note: Only Markdown documentation files can be edited via EngOps Hub._',
@@ -821,7 +925,7 @@ Return JSON:
 
     const createPrRes = await this.githubService.fetchGitHubApi(
       userId,
-      `${baseApi}/pulls`,
+      githubEndpoints.pulls(repo.owner, repo.repo),
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

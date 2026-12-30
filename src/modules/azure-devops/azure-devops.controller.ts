@@ -33,6 +33,12 @@ export class AzureDevopsController {
   }
 
   @RequirePermission('workspace:read')
+  @Get('oauth/status')
+  getOAuthSummary(@CurrentUser() user: RequestUser) {
+    return this.azureService.getOAuthSummary(user.id);
+  }
+
+  @RequirePermission('workspace:read')
   @Get('oauth/url')
   getOAuthUrl(
     @CurrentUser() user: RequestUser,
@@ -86,6 +92,21 @@ export class AzureDevopsController {
     @Body({ schema: azureConnectSchema }) body: AzureConnectDto,
   ) {
     return this.azureService.connectAndSync(user.id, body);
+  }
+
+  @RequirePermission('workspace:read')
+  @Get('connections/:projectId/sync-status')
+  getSyncStatus(@Param('projectId') projectId: string) {
+    return this.azureService.getSyncStatus(projectId);
+  }
+
+  @RequirePermission('workspace:read')
+  @Get('work-items/:id')
+  getWorkItemDetail(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+  ) {
+    return this.azureService.getWorkItemDetail(user.id, id);
   }
 
   @RequirePermission('integration:write')

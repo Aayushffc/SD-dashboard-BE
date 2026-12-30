@@ -1,8 +1,16 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../../database/prisma.service.js';
+import { SchedulerService } from '../scheduler/scheduler.service.js';
 import type {
+  AzureAuthSource,
   AzureConnectDto,
   AzureDiscoverDto,
 } from './dto/azure-devops.dto.js';
@@ -47,12 +55,26 @@ function decodeJwtClaims(jwtToken?: string): Record<string, unknown> | null {
   }
 }
 
+export interface AzureSyncJobStatus {
+  status: 'idle' | 'syncing' | 'completed' | 'failed';
+  syncedCount: number;
+  totalCount: number;
+  error: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
 @Injectable()
 export class AzureDevopsService {
+  private readonly logger = new Logger(AzureDevopsService.name);
+  private readonly syncJobs = new Map<string, AzureSyncJobStatus>();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
     private readonly jwtService: JwtService,
+    @Optional()
+    private readonly schedulerService?: SchedulerService,
   ) {}
 
   private getOAuthConfig() {
@@ -169,6 +191,7 @@ export class AzureDevopsService {
   private async getAuthCandidates(
     userId: string,
     explicitPat?: string | null,
+    authSource: AzureAuthSource = 'auto',
   ): Promise<AzureAuthCandidate[]> {
     const candidates: AzureAuthCandidate[] = [];
     const seen = new Set<string>();
@@ -189,32 +212,36 @@ export class AzureDevopsService {
       push('explicit-pat', this.patAuthHeader(pat), pat);
     }
 
-    const oauthAccounts = await this.prisma.account.findMany({
-      where: {
-        userId,
-        provider: { in: [AZURE_OAUTH_PROVIDER, 'microsoft-entra-id'] },
-        access_token: { not: null },
-      },
-      orderBy: { updatedAt: 'desc' },
-      select: {
-        provider: true,
-        providerAccountId: true,
-        access_token: true,
-        refresh_token: true,
-        expires_at: true,
-      },
-    });
+    if (authSource !== 'env-pat') {
+      const oauthAccounts = await this.prisma.account.findMany({
+        where: {
+          userId,
+          provider: { in: [AZURE_OAUTH_PROVIDER, 'microsoft-entra-id'] },
+          access_token: { not: null },
+        },
+        orderBy: { updatedAt: 'desc' },
+        select: {
+          provider: true,
+          providerAccountId: true,
+          access_token: true,
+          refresh_token: true,
+          expires_at: true,
+        },
+      });
 
-    for (const acc of oauthAccounts) {
-      const freshToken = await this.refreshAccountTokenIfNeeded(acc);
-      if (freshToken) {
-        push('oauth', `Bearer ${freshToken}`, freshToken);
+      for (const acc of oauthAccounts) {
+        const freshToken = await this.refreshAccountTokenIfNeeded(acc);
+        if (freshToken) {
+          push('oauth', `Bearer ${freshToken}`, freshToken);
+        }
       }
     }
 
-    const envPat = this.configService.get<string>('integrations.azureDevOpsPat')?.trim();
-    if (envPat) {
-      push('env-pat', this.patAuthHeader(envPat), envPat);
+    if (authSource !== 'oauth') {
+      const envPat = this.configService.get<string>('integrations.azureDevOpsPat')?.trim();
+      if (envPat) {
+        push('env-pat', this.patAuthHeader(envPat), envPat);
+      }
     }
 
     return candidates;
@@ -228,10 +255,26 @@ export class AzureDevopsService {
       headers?: Record<string, string>;
       body?: string;
       explicitPat?: string | null;
+      authSource?: AzureAuthSource;
     } = {},
   ): Promise<{ response: Response; authHeaderUsed: string | null }> {
-    const candidates = await this.getAuthCandidates(userId, options.explicitPat);
+    const authSource = options.authSource ?? 'auto';
+    const candidates = await this.getAuthCandidates(
+      userId,
+      options.explicitPat,
+      authSource,
+    );
     if (candidates.length === 0) {
+      if (authSource === 'env-pat') {
+        throw new BadRequestException(
+          'App PAT (AZURE_DEVOPS_PAT) is not configured on the backend.',
+        );
+      }
+      if (authSource === 'oauth') {
+        throw new BadRequestException(
+          'No Azure OAuth account is connected. Connect Azure Auth or switch to App PAT (.env).',
+        );
+      }
       throw new BadRequestException(
         'Connect Azure Auth (OAuth), provide an Azure DevOps PAT, or set AZURE_DEVOPS_PAT on the backend.',
       );
@@ -286,7 +329,15 @@ export class AzureDevopsService {
     return JSON.parse(raw) as T;
   }
 
+  private readonly orgCache = new Map<string, { orgs: string[]; expiresAt: number }>();
+
   private async fetchAzureOrganizations(bearerToken: string): Promise<string[]> {
+    const now = Date.now();
+    const cached = this.orgCache.get(bearerToken);
+    if (cached && cached.expiresAt > now) {
+      return cached.orgs;
+    }
+
     try {
       const profileRes = await fetch(
         'https://app.vssps.visualstudio.com/_apis/profile/profiles/me?api-version=7.1',
@@ -310,13 +361,27 @@ export class AzureDevopsService {
       const accountsJson = (await accountsRes.json()) as {
         value?: Array<{ accountName?: string }>;
       };
-      return (accountsJson.value ?? [])
+      const list = (accountsJson.value ?? [])
         .map((a) => a.accountName)
         .filter((v): v is string => Boolean(v))
         .sort((a, b) => a.localeCompare(b));
+      this.orgCache.set(bearerToken, { orgs: list, expiresAt: now + 60_000 });
+      return list;
     } catch {
       return [];
     }
+  }
+
+  async getOAuthSummary(userId: string) {
+    const oauthStatus = await this.getOAuthStatus(userId);
+    return {
+      oauthStatus,
+      hasEnvPat: Boolean(this.configService.get<string>('integrations.azureDevOpsPat')),
+      defaultOrganization:
+        this.configService.get<string>('integrations.azureDevOpsOrg')?.trim() ||
+        oauthStatus.organizations[0] ||
+        '',
+    };
   }
 
   async getOAuthStatus(userId: string) {
@@ -542,6 +607,7 @@ export class AzureDevopsService {
       },
     });
 
+    this.orgCache.clear();
     return `${baseRedirect}${sep}azure=connected`;
   }
 
@@ -560,6 +626,7 @@ export class AzureDevopsService {
       },
     });
 
+    this.orgCache.clear();
     return { removed: true };
   }
 
@@ -572,8 +639,7 @@ export class AzureDevopsService {
         },
       }),
       this.prisma.azureWorkItem.findMany({
-        take: 250,
-        orderBy: [{ updatedAt: 'desc' }],
+        orderBy: [{ externalId: 'desc' }],
         include: {
           project: { select: { id: true, code: true, name: true } },
         },
@@ -616,6 +682,7 @@ export class AzureDevopsService {
     const url = `https://dev.azure.com/${encodeURIComponent(org)}/_apis/projects?api-version=7.1&$top=100`;
     const { response: res } = await this.fetchWithAuthFallback(userId, url, {
       explicitPat: dto.pat,
+      authSource: dto.authSource,
     });
 
     const json = await this.parseAzureJson<{
@@ -654,6 +721,25 @@ export class AzureDevopsService {
     return found;
   }
 
+  async getSyncStatus(projectId: string): Promise<AzureSyncJobStatus> {
+    const active = this.syncJobs.get(projectId);
+    if (active) {
+      return active;
+    }
+    const conn = await this.prisma.azureDevOpsConnection.findUnique({
+      where: { projectId },
+      select: { workItemCount: true, lastSyncedAt: true },
+    });
+    return {
+      status: 'idle',
+      syncedCount: conn?.workItemCount ?? 0,
+      totalCount: conn?.workItemCount ?? 0,
+      error: null,
+      startedAt: null,
+      completedAt: conn?.lastSyncedAt ? conn.lastSyncedAt.toISOString() : null,
+    };
+  }
+
   async connectAndSync(userId: string, dto: AzureConnectDto) {
     const organization = dto.organization.trim();
     const azureProject = dto.azureProject.trim();
@@ -681,9 +767,24 @@ export class AzureDevopsService {
       create: { projectId: hubProject.id, organization, azureProject },
     });
 
-    const candidates = await this.getAuthCandidates(userId, dto.pat);
+    const candidates = await this.getAuthCandidates(
+      userId,
+      dto.pat,
+      dto.authSource,
+    );
     if (candidates.length === 0) {
+      if (dto.authSource === 'env-pat') {
+        throw new BadRequestException(
+          'App PAT (AZURE_DEVOPS_PAT) is not configured on the backend.',
+        );
+      }
+      if (dto.authSource === 'oauth') {
+        throw new BadRequestException(
+          'No Azure OAuth account is connected. Connect Azure Auth or switch to App PAT (.env).',
+        );
+      }
       return {
+        queued: false,
         syncedCount: 0,
         reposCount: 0,
         pipelinesCount: 0,
@@ -696,13 +797,96 @@ export class AzureDevopsService {
       };
     }
 
+    if (dto.background) {
+      const current = this.syncJobs.get(hubProject.id);
+      if (current?.status === 'syncing') {
+        return {
+          queued: true,
+          syncedCount: current.syncedCount,
+          totalCount: current.totalCount,
+          reposCount: 0,
+          pipelinesCount: 0,
+          iterationsCount: 0,
+          projectId: hubProject.id,
+          projectCode: hubProject.code,
+          projectName: hubProject.name,
+          message: 'Azure Boards sync is already running in the background.',
+        };
+      }
+
+      this.syncJobs.set(hubProject.id, {
+        status: 'syncing',
+        syncedCount: 0,
+        totalCount: 0,
+        error: null,
+        startedAt: new Date().toISOString(),
+        completedAt: null,
+      });
+
+      void this.executeAzureBoardSync({
+        userId,
+        hubProject,
+        organization,
+        azureProject,
+        dto,
+        candidates,
+      }).catch((err: unknown) => {
+        const message =
+          err instanceof Error ? err.message : 'Azure DevOps background sync failed';
+        this.logger.warn(
+          `Azure Boards background sync failed for ${hubProject.code}: ${message}`,
+        );
+        const existing = this.syncJobs.get(hubProject.id);
+        this.syncJobs.set(hubProject.id, {
+          status: 'failed',
+          syncedCount: existing?.syncedCount ?? 0,
+          totalCount: existing?.totalCount ?? 0,
+          error: message,
+          startedAt: existing?.startedAt ?? new Date().toISOString(),
+          completedAt: new Date().toISOString(),
+        });
+      });
+
+      return {
+        queued: true,
+        syncedCount: 0,
+        totalCount: 0,
+        reposCount: 0,
+        pipelinesCount: 0,
+        iterationsCount: 0,
+        projectId: hubProject.id,
+        projectCode: hubProject.code,
+        projectName: hubProject.name,
+        message: 'Azure Boards sync started in background.',
+      };
+    }
+
+    return this.executeAzureBoardSync({
+      userId,
+      hubProject,
+      organization,
+      azureProject,
+      dto,
+      candidates,
+    });
+  }
+
+  private async executeAzureBoardSync(params: {
+    userId: string;
+    hubProject: { id: string; code: string; name: string };
+    organization: string;
+    azureProject: string;
+    dto: AzureConnectDto;
+    candidates: AzureAuthCandidate[];
+  }) {
+    const { userId, hubProject, organization, azureProject, dto, candidates } = params;
     const baseProjUrl = `https://dev.azure.com/${encodeURIComponent(
       organization,
     )}/${encodeURIComponent(azureProject)}`;
 
     const { response: wiqlRes, authHeaderUsed } = await this.fetchWithAuthFallback(
       userId,
-      `${baseProjUrl}/_apis/wit/wiql?api-version=7.1`,
+      `${baseProjUrl}/_apis/wit/wiql?api-version=7.1&$top=10000`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -711,6 +895,7 @@ export class AzureDevopsService {
             'SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project ORDER BY [System.ChangedDate] DESC',
         }),
         explicitPat: dto.pat,
+        authSource: dto.authSource,
       },
     );
 
@@ -718,19 +903,28 @@ export class AzureDevopsService {
       wiqlRes,
       `querying work items in "${organization}/${azureProject}"`,
     );
-    const ids = (wiqlData.workItems ?? []).slice(0, 200).map((w) => w.id);
+    const ids = (wiqlData.workItems ?? []).map((w) => w.id);
     const headers = this.buildHeaders(authHeaderUsed ?? candidates[0].headerValue);
+
+    const activeJob = this.syncJobs.get(hubProject.id);
+    if (activeJob?.status === 'syncing') {
+      this.syncJobs.set(hubProject.id, { ...activeJob, totalCount: ids.length });
+    }
 
     const typeCounts: Record<string, number> = {};
     const stateCounts: Record<string, number> = {};
+    let processedCount = 0;
 
-    for (let i = 0; i < ids.length; i += 100) {
-      const chunk = ids.slice(i, i + 100);
+    for (let i = 0; i < ids.length; i += 200) {
+      const chunk = ids.slice(i, i + 200);
       const batchUrl = `${baseProjUrl}/_apis/wit/workitems?ids=${chunk.join(
         ',',
       )}&fields=System.Id,System.Title,System.WorkItemType,System.State,System.AssignedTo,Microsoft.VSTS.Common.Priority,System.AreaPath,System.IterationPath&api-version=7.1`;
 
-      const itemsRes = await fetch(batchUrl, { headers });
+      const itemsRes = await fetch(batchUrl, {
+        headers,
+        signal: AbortSignal.timeout(30_000),
+      });
       const itemsJson = await this.parseAzureJson<{
         value?: {
           id: number;
@@ -798,6 +992,16 @@ export class AzureDevopsService {
             }),
           ),
         );
+      }
+
+      processedCount += upsertInputs.length;
+      const currentJob = this.syncJobs.get(hubProject.id);
+      if (currentJob?.status === 'syncing') {
+        this.syncJobs.set(hubProject.id, {
+          ...currentJob,
+          syncedCount: processedCount,
+          totalCount: ids.length,
+        });
       }
     }
 
@@ -909,12 +1113,45 @@ export class AzureDevopsService {
       });
     }
 
-    await this.prisma.azureDevOpsConnection.update({
+    const savedConn = await this.prisma.azureDevOpsConnection.update({
       where: { projectId: hubProject.id },
       data: { lastSyncedAt: new Date(), workItemCount: ids.length },
+      select: { id: true },
     });
 
+    const readyForQaCount = stateCounts['Ready for QA'] ?? 0;
+    if (readyForQaCount > 0) {
+      await this.schedulerService
+        ?.triggerAutomationEvent(
+          {
+            eventType: 'TICKET_READY_FOR_QA',
+            projectId: hubProject.id,
+            context: {
+              ProjectName: hubProject.name,
+              azureConnectionId: savedConn.id,
+              AzureBoard: `${organization}/${azureProject}`,
+              summary: `${readyForQaCount} Azure Boards item(s) in "Ready for QA" (${organization}/${azureProject}).`,
+              status: 'succeeded',
+            },
+          },
+          userId,
+        )
+        .catch(() => undefined);
+    }
+
+    const finishJob = this.syncJobs.get(hubProject.id);
+    if (finishJob?.status === 'syncing') {
+      this.syncJobs.set(hubProject.id, {
+        ...finishJob,
+        status: 'completed',
+        syncedCount: ids.length,
+        totalCount: ids.length,
+        completedAt: new Date().toISOString(),
+      });
+    }
+
     return {
+      queued: false,
       syncedCount: ids.length,
       reposCount: reposList.length,
       pipelinesCount: pipelinesList.length,
@@ -924,6 +1161,158 @@ export class AzureDevopsService {
       projectName: hubProject.name,
       message: null,
     };
+  }
+
+  async getWorkItemDetail(userId: string, workItemId: string) {
+    const item = await this.prisma.azureWorkItem.findUnique({
+      where: { id: workItemId },
+      include: {
+        project: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            azureConnection: {
+              select: { id: true, organization: true, azureProject: true },
+            },
+          },
+        },
+      },
+    });
+    if (!item) {
+      throw new NotFoundException('Azure DevOps work item not found');
+    }
+
+    const conn = item.project.azureConnection;
+    const baseResponse = {
+      id: item.id,
+      externalId: item.externalId,
+      title: item.title,
+      workItemType: item.workItemType,
+      state: item.state,
+      assignedTo: item.assignedTo,
+      priority: item.priority,
+      url: item.url,
+      projectId: item.projectId,
+      projectCode: item.project.code,
+      projectName: item.project.name,
+      organization: conn?.organization ?? null,
+      azureProject: conn?.azureProject ?? null,
+      liveSynced: false,
+      descriptionHtml: null as string | null,
+      acceptanceCriteriaHtml: null as string | null,
+      reproStepsHtml: null as string | null,
+      areaPath: null as string | null,
+      iterationPath: null as string | null,
+      tags: [] as string[],
+      reason: null as string | null,
+      createdBy: null as string | null,
+      createdDate: null as string | null,
+      changedDate: null as string | null,
+      commentCount: null as number | null,
+      parentExternalId: null as number | null,
+      liveError: null as string | null,
+    };
+
+    if (!conn) {
+      return {
+        ...baseResponse,
+        liveError: 'No Azure DevOps connection found for this project.',
+      };
+    }
+
+    const url = `https://dev.azure.com/${encodeURIComponent(conn.organization)}/${encodeURIComponent(
+      conn.azureProject,
+    )}/_apis/wit/workitems/${item.externalId}?$expand=relations&api-version=7.1`;
+
+    try {
+      const { response } = await this.fetchWithAuthFallback(userId, url);
+      if (!response.ok) {
+        return {
+          ...baseResponse,
+          liveError: `Azure DevOps returned ${response.status} while loading full item details.`,
+        };
+      }
+
+      const raw = (await response.json()) as {
+        id: number;
+        fields?: Record<string, unknown>;
+        relations?: Array<{ rel?: string; url?: string }>;
+        _links?: { html?: { href?: string } };
+      };
+      const fields = raw.fields ?? {};
+      const parentRel = (raw.relations ?? []).find(
+        (r) => r.rel === 'System.LinkTypes.Hierarchy-Reverse' && r.url,
+      );
+      const parentMatch = parentRel?.url?.match(/\/workItems\/(\d+)$/i);
+      const assignedObj = fields['System.AssignedTo'] as
+        | { displayName?: string }
+        | undefined;
+      const createdByObj = fields['System.CreatedBy'] as
+        | { displayName?: string }
+        | undefined;
+      const rawTags =
+        typeof fields['System.Tags'] === 'string' ? fields['System.Tags'] : '';
+
+      return {
+        ...baseResponse,
+        title: fieldString(fields['System.Title'], item.title),
+        workItemType: fieldString(fields['System.WorkItemType'], item.workItemType),
+        state: fieldString(fields['System.State'], item.state),
+        assignedTo: assignedObj?.displayName ?? item.assignedTo,
+        priority:
+          typeof fields['Microsoft.VSTS.Common.Priority'] === 'number'
+            ? (fields['Microsoft.VSTS.Common.Priority'] as number)
+            : item.priority,
+        url: raw._links?.html?.href ?? item.url,
+        liveSynced: true,
+        descriptionHtml:
+          typeof fields['System.Description'] === 'string'
+            ? fields['System.Description']
+            : null,
+        acceptanceCriteriaHtml:
+          typeof fields['Microsoft.VSTS.Common.AcceptanceCriteria'] === 'string'
+            ? fields['Microsoft.VSTS.Common.AcceptanceCriteria']
+            : null,
+        reproStepsHtml:
+          typeof fields['Microsoft.VSTS.TCM.ReproSteps'] === 'string'
+            ? fields['Microsoft.VSTS.TCM.ReproSteps']
+            : null,
+        areaPath:
+          typeof fields['System.AreaPath'] === 'string'
+            ? fields['System.AreaPath']
+            : null,
+        iterationPath:
+          typeof fields['System.IterationPath'] === 'string'
+            ? fields['System.IterationPath']
+            : null,
+        tags: rawTags
+          .split(';')
+          .map((t) => t.trim())
+          .filter(Boolean),
+        reason:
+          typeof fields['System.Reason'] === 'string' ? fields['System.Reason'] : null,
+        createdBy: createdByObj?.displayName ?? null,
+        createdDate:
+          typeof fields['System.CreatedDate'] === 'string'
+            ? fields['System.CreatedDate']
+            : null,
+        changedDate:
+          typeof fields['System.ChangedDate'] === 'string'
+            ? fields['System.ChangedDate']
+            : null,
+        commentCount:
+          typeof fields['System.CommentCount'] === 'number'
+            ? (fields['System.CommentCount'] as number)
+            : null,
+        parentExternalId: parentMatch ? Number(parentMatch[1]) : null,
+      };
+    } catch {
+      return {
+        ...baseResponse,
+        liveError: 'Unable to reach Azure DevOps for live work item details.',
+      };
+    }
   }
 
   async removeConnection(id: string) {

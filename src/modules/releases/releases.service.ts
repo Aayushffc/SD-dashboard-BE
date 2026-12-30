@@ -6,6 +6,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { getGroqConfig, requestGroqChatCompletion } from '../../common/ai/groq-client.js';
 import {
   Prisma,
   ProjectReleaseEnvironment,
@@ -23,6 +24,7 @@ import type {
   AddManualChangeDto,
   ApprovalDecisionDto,
   CollectChangesDto,
+  CollectPrsIntoReleaseDto,
   CreateReleaseDto,
   CreateReleaseFromPrDto,
   CreateReleaseTemplateDto,
@@ -167,7 +169,7 @@ export class ReleasesService {
         : {}),
     };
 
-    const [releases, templates, projects, repositories, destinations] =
+    const [releases, templates, projects, repositories, destinations, automationRules] =
       await Promise.all([
         this.prisma.projectRelease.findMany({
           where,
@@ -228,6 +230,7 @@ export class ReleasesService {
             autoReleaseBranches: true,
             autoPublishToGitHub: true,
             autoReleaseNotify: true,
+            autoReleaseDestinationIds: true,
             githubWebhookId: true,
           },
         }),
@@ -236,6 +239,26 @@ export class ReleasesService {
           orderBy: [{ channelType: 'asc' }, { name: 'asc' }],
           include: {
             project: { select: { id: true, code: true, name: true } },
+          },
+        }),
+        this.prisma.automationRule.findMany({
+          where: {
+            eventType: { in: ['PR_MERGED', 'RELEASE_CREATED'] },
+          },
+          orderBy: [{ isActive: 'desc' }, { name: 'asc' }],
+          select: {
+            id: true,
+            name: true,
+            eventType: true,
+            isActive: true,
+            projectId: true,
+            destinations: {
+              select: {
+                destination: {
+                  select: { id: true, name: true, channelType: true },
+                },
+              },
+            },
           },
         }),
       ]);
@@ -266,6 +289,7 @@ export class ReleasesService {
       projects,
       repositories,
       destinations,
+      automationRules,
     };
   }
 
@@ -284,7 +308,7 @@ export class ReleasesService {
         },
         owner: { select: { id: true, name: true, email: true } },
         changes: {
-          orderBy: [{ isExcluded: 'asc' }, { category: 'asc' }, { createdAt: 'desc' }],
+          orderBy: [{ createdAt: 'desc' }, { prNumber: 'desc' }],
         },
         notes: {
           orderBy: { updatedAt: 'desc' },
@@ -460,17 +484,23 @@ export class ReleasesService {
     return this.githubService.getRepoBranchesAndTags(userId, repoId);
   }
 
+  async getGitHubReleases(userId: string, repoId: string, page = 1) {
+    return this.githubService.getRepositoryGitHubReleases(userId, repoId, page);
+  }
+
   async getLatestMergedPr(
     userId: string,
     repoId: string,
     branch?: string,
     prNumber?: number,
+    page = 1,
   ) {
     const result = await this.githubService.getLatestMergedPrOnBranch(
       userId,
       repoId,
       branch,
       prNumber,
+      page,
     );
 
     const ticketIds = new Set<number>();
@@ -517,11 +547,19 @@ export class ReleasesService {
   }
 
   async createReleaseFromPrOrBranch(dto: CreateReleaseFromPrDto, userId: string) {
+    const selectedPrNumbers = Array.from(
+      new Set([
+        ...(dto.prNumbers ?? []),
+        ...(dto.prNumber ? [dto.prNumber] : []),
+      ]),
+    );
+    const primaryPrNum = selectedPrNumbers[0];
+
     const fetched = await this.getLatestMergedPr(
       userId,
       dto.repositoryId,
       dto.branch,
-      dto.prNumber ?? undefined,
+      primaryPrNum,
     );
 
     const repo = await this.prisma.repositoryConnection.findUnique({
@@ -533,16 +571,25 @@ export class ReleasesService {
     const environment =
       dto.environment ?? inferEnvironmentFromBranch(fetched.selectedBranch);
 
-    const pr = fetched.latestPr;
+    const effectivePrNumbers =
+      selectedPrNumbers.length > 0
+        ? selectedPrNumbers
+        : fetched.latestPr
+          ? [fetched.latestPr.number]
+          : [];
+
     const shortSha = (
-      pr?.mergeCommitSha ??
+      fetched.latestPr?.mergeCommitSha ??
       fetched.recentCommits[0]?.sha ??
       Date.now().toString(36)
     ).slice(0, 7);
 
-    const defaultVersion = pr
-      ? `v${new Date().toISOString().slice(0, 10).replace(/-/g, '.')}-pr${pr.number}`
-      : `v${new Date().toISOString().slice(0, 10).replace(/-/g, '.')}-${shortSha}`;
+    const defaultVersion =
+      effectivePrNumbers.length > 1
+        ? `v${new Date().toISOString().slice(0, 10).replace(/-/g, '.')}-${effectivePrNumbers.length}prs`
+        : effectivePrNumbers.length === 1
+          ? `v${new Date().toISOString().slice(0, 10).replace(/-/g, '.')}-pr${effectivePrNumbers[0]}`
+          : `v${new Date().toISOString().slice(0, 10).replace(/-/g, '.')}-${shortSha}`;
 
     let version = dto.version?.trim() || defaultVersion;
     const conflict = await this.prisma.projectRelease.findUnique({
@@ -561,9 +608,11 @@ export class ReleasesService {
 
     const releaseName =
       dto.name?.trim() ||
-      (pr
-        ? `${repo.repo} · PR #${pr.number}: ${pr.title}`.slice(0, 130)
-        : `${repo.repo} · ${fetched.selectedBranch} (${shortSha})`);
+      (effectivePrNumbers.length > 1
+        ? `${repo.repo} · ${effectivePrNumbers.length} PRs (${fetched.selectedBranch})`
+        : fetched.latestPr
+          ? `${repo.repo} · PR #${fetched.latestPr.number}: ${fetched.latestPr.title}`.slice(0, 130)
+          : `${repo.repo} · ${fetched.selectedBranch} (${shortSha})`);
 
     const release = await this.prisma.projectRelease.create({
       data: {
@@ -571,7 +620,7 @@ export class ReleasesService {
         repositoryId: repo.id,
         name: releaseName,
         version,
-        releaseType: pr ? 'MINOR' : 'PATCH',
+        releaseType: effectivePrNumbers.length > 0 ? 'MINOR' : 'PATCH',
         environment,
         sourceBranch: fetched.selectedBranch,
         targetTag: version,
@@ -581,39 +630,172 @@ export class ReleasesService {
       },
     });
 
-    if (pr) {
-      const prCategory = classifyChange(pr.title, pr.body, pr.labels);
-      const commitBullets = pr.commits
+    const addedCount = await this.insertPrsAndCommitsIntoRelease({
+      releaseId: release.id,
+      userId,
+      repo: { id: repo.id, projectId: repo.projectId, fullName: repo.fullName },
+      branch: fetched.selectedBranch,
+      prNumbers: effectivePrNumbers,
+      commitShas: dto.commitShas ?? [],
+      fallbackPr: fetched.latestPr,
+      recentCommits: fetched.recentCommits,
+    });
+
+    await this.prisma.projectRelease.update({
+      where: { id: release.id },
+      data: { changesSnapshotAt: new Date() },
+    });
+
+    if (dto.generateNotesNow && addedCount > 0) {
+      return this.generateNotes(
+        release.id,
+        {
+          audience: 'INTERNAL',
+          customInstructions:
+            effectivePrNumbers.length > 0
+              ? `Summarize PR(s) #${effectivePrNumbers.join(', #')} merged into ${fetched.selectedBranch}.`
+              : `Summarize recent commits on ${fetched.selectedBranch}.`,
+        },
+        userId,
+      );
+    }
+
+    return this.getReleaseById(release.id);
+  }
+
+  async collectPrsIntoRelease(
+    releaseId: string,
+    dto: CollectPrsIntoReleaseDto,
+    userId: string,
+  ) {
+    const release = await this.prisma.projectRelease.findUnique({
+      where: { id: releaseId },
+      include: { repository: true },
+    });
+    if (!release) throw new NotFoundException('Release not found');
+    if (!release.repository) {
+      throw new BadRequestException('Connect a GitHub repository to this release first.');
+    }
+
+    const branch = dto.branch || release.sourceBranch || release.repository.defaultBranch;
+    const fetched = await this.githubService.getLatestMergedPrOnBranch(
+      userId,
+      release.repository.id,
+      branch,
+      dto.prNumbers[0],
+    );
+
+    const addedCount = await this.insertPrsAndCommitsIntoRelease({
+      releaseId: release.id,
+      userId,
+      repo: {
+        id: release.repository.id,
+        projectId: release.projectId,
+        fullName: release.repository.fullName,
+      },
+      branch: fetched.selectedBranch,
+      prNumbers: dto.prNumbers,
+      commitShas: dto.commitShas,
+      fallbackPr: null,
+      recentCommits: fetched.recentCommits,
+    });
+
+    await this.prisma.projectRelease.update({
+      where: { id: release.id },
+      data: { changesSnapshotAt: new Date() },
+    });
+
+    await this.logReleaseActivity(
+      release.id,
+      'COLLECTED_CHANGES',
+      `Added ${addedCount} change(s) from ${fetched.selectedBranch}.`,
+      userId,
+    );
+
+    return {
+      addedCount,
+      release: await this.getReleaseById(release.id),
+    };
+  }
+
+  private async insertPrsAndCommitsIntoRelease(params: {
+    releaseId: string;
+    userId: string;
+    repo: { id: string; projectId: string; fullName: string };
+    branch: string;
+    prNumbers: number[];
+    commitShas: string[];
+    fallbackPr: Awaited<ReturnType<GithubService['getLatestMergedPrOnBranch']>>['latestPr'];
+    recentCommits: Awaited<
+      ReturnType<GithubService['getLatestMergedPrOnBranch']>
+    >['recentCommits'];
+  }): Promise<number> {
+    const existing = await this.prisma.projectReleaseChange.findMany({
+      where: { releaseId: params.releaseId },
+      select: { prNumber: true, commitSha: true, workItemId: true },
+    });
+    const seenPrs = new Set(existing.map((c) => c.prNumber).filter((n): n is number => n !== null));
+    const seenCommits = new Set(
+      existing.map((c) => c.commitSha).filter((s): s is string => Boolean(s)),
+    );
+    const seenTickets = new Set(
+      existing.map((c) => c.workItemId).filter((n): n is number => n !== null),
+    );
+    const referencedTickets = new Set<number>();
+    let addedCount = 0;
+
+    for (const prNum of params.prNumbers) {
+      if (seenPrs.has(prNum)) continue;
+      const prDetails =
+        params.fallbackPr && params.fallbackPr.number === prNum
+          ? params.fallbackPr
+          : await this.githubService
+              .getPullRequestWithCommits(params.userId, params.repo.fullName, prNum)
+              .catch(() => null);
+      if (!prDetails) continue;
+
+      seenPrs.add(prNum);
+      for (const tid of extractAzureTicketIds(`${prDetails.title} ${prDetails.body}`)) {
+        referencedTickets.add(tid);
+      }
+      const prCategory = classifyChange(prDetails.title, prDetails.body, prDetails.labels);
+      const commitBullets = prDetails.commits
         .map((c) => `- ${c.message.split('\n')[0]} (${c.sha.slice(0, 7)} by ${c.author})`)
         .join('\n');
-      const fullDesc = `Merged PR #${pr.number} (\`${pr.headBranch}\` -> \`${pr.baseBranch}\`) by @${pr.author}\n\n${pr.body || ''}${commitBullets ? `\n\nIncluded Commits:\n${commitBullets}` : ''}`.slice(
+      const fullDesc = `Merged PR #${prDetails.number} (\`${prDetails.headBranch}\` -> \`${prDetails.baseBranch}\`) by @${prDetails.author}\n\n${prDetails.body || ''}${commitBullets ? `\n\nIncluded Commits:\n${commitBullets}` : ''}`.slice(
         0,
         1500,
       );
 
       await this.prisma.projectReleaseChange.create({
         data: {
-          releaseId: release.id,
+          releaseId: params.releaseId,
           sourceType: 'GITHUB_PR',
           category: prCategory,
           aiSuggestedCategory: prCategory,
           visibility: inferVisibility(prCategory),
-          title: `PR #${pr.number}: ${pr.title}`.slice(0, 195),
+          title: `PR #${prDetails.number}: ${prDetails.title}`.slice(0, 195),
           description: fullDesc,
-          author: pr.author,
-          externalRef: `#${pr.number}`,
-          externalUrl: pr.htmlUrl,
-          prNumber: pr.number,
-          commitSha: pr.mergeCommitSha ?? null,
+          author: prDetails.author,
+          externalRef: `#${prDetails.number}`,
+          externalUrl: prDetails.htmlUrl,
+          prNumber: prDetails.number,
+          commitSha: prDetails.mergeCommitSha ?? null,
         },
       });
+      addedCount++;
 
-      for (const c of pr.commits.slice(0, 25)) {
+      for (const c of prDetails.commits.slice(0, 20)) {
+        for (const tid of extractAzureTicketIds(c.message)) {
+          referencedTickets.add(tid);
+        }
+        if (seenCommits.has(c.sha)) continue;
+        seenCommits.add(c.sha);
         const firstLine = c.message.split('\n')[0]?.trim() || c.sha.slice(0, 7);
         const cat = classifyChange(firstLine, c.message);
         await this.prisma.projectReleaseChange.create({
           data: {
-            releaseId: release.id,
+            releaseId: params.releaseId,
             sourceType: 'GITHUB_COMMIT',
             category: cat,
             aiSuggestedCategory: cat,
@@ -626,71 +808,74 @@ export class ReleasesService {
             commitSha: c.sha,
           },
         });
-      }
-    } else {
-      for (const c of fetched.recentCommits.slice(0, 15)) {
-        const cat = classifyChange(c.message, c.fullMessage);
-        await this.prisma.projectReleaseChange.create({
-          data: {
-            releaseId: release.id,
-            sourceType: 'GITHUB_COMMIT',
-            category: cat,
-            aiSuggestedCategory: cat,
-            visibility: inferVisibility(cat),
-            title: c.message.slice(0, 190),
-            description:
-              c.fullMessage.length > c.message.length ? c.fullMessage.slice(0, 800) : null,
-            author: c.author,
-            externalRef: c.shortSha,
-            externalUrl: c.htmlUrl,
-            commitSha: c.sha,
-          },
-        });
+        addedCount++;
       }
     }
 
-    for (const wi of fetched.linkedWorkItems) {
-      const cat = classifyChange(wi.title, '', [], wi.workItemType);
+    const commitCandidates =
+      params.commitShas.length > 0
+        ? params.recentCommits.filter((c) => params.commitShas.includes(c.sha))
+        : params.prNumbers.length === 0
+          ? params.recentCommits.slice(0, 15)
+          : [];
+
+    for (const c of commitCandidates) {
+      for (const tid of extractAzureTicketIds(c.fullMessage)) {
+        referencedTickets.add(tid);
+      }
+      if (seenCommits.has(c.sha)) continue;
+      seenCommits.add(c.sha);
+      const cat = classifyChange(c.message, c.fullMessage);
       await this.prisma.projectReleaseChange.create({
         data: {
-          releaseId: release.id,
-          sourceType: 'AZURE_WORK_ITEM',
+          releaseId: params.releaseId,
+          sourceType: 'GITHUB_COMMIT',
           category: cat,
           aiSuggestedCategory: cat,
           visibility: inferVisibility(cat),
-          title: wi.title,
-          description: `Azure Boards ${wi.workItemType} · ${wi.state}`,
-          author: wi.assignedTo,
-          externalRef: `AB#${wi.externalId}`,
-          externalUrl: wi.url,
-          workItemId: wi.externalId,
+          title: c.message.slice(0, 190),
+          description:
+            c.fullMessage.length > c.message.length ? c.fullMessage.slice(0, 800) : null,
+          author: c.author,
+          externalRef: c.shortSha,
+          externalUrl: c.htmlUrl,
+          commitSha: c.sha,
         },
       });
+      addedCount++;
     }
 
-    await this.prisma.projectRelease.update({
-      where: { id: release.id },
-      data: { changesSnapshotAt: new Date() },
-    });
-
-    const changeCount =
-      (pr ? 1 + pr.commits.length : fetched.recentCommits.length) +
-      fetched.linkedWorkItems.length;
-
-    if (changeCount > 0) {
-      return this.generateNotes(
-        release.id,
-        {
-          audience: 'INTERNAL',
-          customInstructions: pr
-            ? `Summarize PR #${pr.number} (${pr.headBranch} -> ${pr.baseBranch}) merged into ${fetched.selectedBranch}.`
-            : `Summarize recent commits on ${fetched.selectedBranch}.`,
+    const missingTickets = Array.from(referencedTickets).filter((t) => !seenTickets.has(t));
+    if (missingTickets.length > 0) {
+      const workItems = await this.prisma.azureWorkItem.findMany({
+        where: {
+          projectId: params.repo.projectId,
+          externalId: { in: missingTickets },
         },
-        userId,
-      );
+      });
+      for (const wi of workItems) {
+        seenTickets.add(wi.externalId);
+        const cat = classifyChange(wi.title, '', [], wi.workItemType);
+        await this.prisma.projectReleaseChange.create({
+          data: {
+            releaseId: params.releaseId,
+            sourceType: 'AZURE_WORK_ITEM',
+            category: cat,
+            aiSuggestedCategory: cat,
+            visibility: inferVisibility(cat),
+            title: wi.title,
+            description: `Azure Boards ${wi.workItemType} · ${wi.state}`,
+            author: wi.assignedTo,
+            externalRef: `AB#${wi.externalId}`,
+            externalUrl: wi.url,
+            workItemId: wi.externalId,
+          },
+        });
+        addedCount++;
+      }
     }
 
-    return this.getReleaseById(release.id);
+    return addedCount;
   }
 
   // ============================================================================
@@ -943,10 +1128,7 @@ export class ReleasesService {
           orderBy: { isSystem: 'asc' },
         });
 
-    const groqKey = this.configService.get<string>('integrations.groqApiKey')?.trim();
-    const groqModel =
-      this.configService.get<string>('integrations.groqModel')?.trim() ||
-      'openai/gpt-oss-120b';
+    const { apiKey: groqKey, model: groqModel } = getGroqConfig(this.configService);
 
     let generatedTitle = `${release.project.name} ${release.version}`;
     let generatedSummary = `Release ${release.version} (${release.environment}) includes ${eligibleChanges.length} documented change(s).`;
@@ -1625,7 +1807,9 @@ export class ReleasesService {
     let webhookId = repo.githubWebhookId;
     let webhookNotice: string | null = null;
 
-    const renderUrl = process.env.RENDER_EXTERNAL_URL?.trim();
+    const renderUrl =
+      process.env.RENDER_EXTERNAL_URL?.trim() ||
+      process.env.BACKEND_URL?.trim();
     const publicBase =
       renderUrl && !renderUrl.includes('localhost') ? renderUrl.replace(/\/+$/, '') : null;
 
@@ -1663,6 +1847,9 @@ export class ReleasesService {
         ...(dto.autoReleaseNotify !== undefined
           ? { autoReleaseNotify: dto.autoReleaseNotify }
           : {}),
+        ...(dto.autoReleaseDestinationIds !== undefined
+          ? { autoReleaseDestinationIds: dto.autoReleaseDestinationIds }
+          : {}),
         githubWebhookId: webhookId,
       },
       select: {
@@ -1672,6 +1859,7 @@ export class ReleasesService {
         autoReleaseBranches: true,
         autoPublishToGitHub: true,
         autoReleaseNotify: true,
+        autoReleaseDestinationIds: true,
         githubWebhookId: true,
       },
     });
@@ -2044,10 +2232,51 @@ export class ReleasesService {
       admin.id,
     );
 
-    const projectDestinations = repo.autoReleaseNotify
-      ? await this.prisma.deliveryDestination.findMany({
-          where: { isActive: true, projectId: repo.projectId },
-        })
+    const latestNote = await this.prisma.projectReleaseNote.findFirst({
+      where: { releaseId: release.id },
+      orderBy: { versionNumber: 'desc' },
+      select: { title: true, summary: true },
+    });
+
+    const ruleResult = await this.schedulerService
+      .triggerAutomationEvent(
+        {
+          eventType: params.prNumber ? 'PR_MERGED' : 'RELEASE_CREATED',
+          projectId: repo.projectId,
+          context: {
+            ProjectName: repo.project.name,
+            Repository: repo.fullName,
+            branch: params.branch,
+            Branch: params.branch,
+            environment,
+            Version: version,
+            ReleaseTitle: latestNote?.title ?? release.name,
+            ReleaseSummary: latestNote?.summary ?? '',
+            status: 'succeeded',
+          },
+        },
+        admin.id,
+      )
+      .catch(() => null);
+
+    const ruleDispatchedDestIds = new Set<string>(
+      (ruleResult?.executions ?? [])
+        .flatMap((exec) => (exec.attempts ?? []).map((a) => a.destinationId))
+        .filter((id): id is string => Boolean(id)),
+    );
+
+    const selectedDestIds = repo.autoReleaseDestinationIds ?? [];
+    const shouldDirectNotify = repo.autoReleaseNotify && selectedDestIds.length > 0;
+    const projectDestinations = shouldDirectNotify
+      ? (
+          await this.prisma.deliveryDestination.findMany({
+            where: {
+              isActive: true,
+              projectId: repo.projectId,
+              id: { in: selectedDestIds },
+            },
+          })
+        ).filter((d) => !ruleDispatchedDestIds.has(d.id))
       : [];
 
     await this.publishRelease(
@@ -2213,32 +2442,22 @@ export class ReleasesService {
       .filter(Boolean)
       .join('\n');
 
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${params.groqKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: params.groqModel,
-        temperature: 0.2,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
+    const completion = await requestGroqChatCompletion({
+      apiKey: params.groqKey,
+      model: params.groqModel,
+      temperature: 0.2,
+      jsonMode: true,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
     });
 
-    if (!res.ok) {
-      throw new Error(`Groq HTTP ${res.status}`);
+    if (!completion.ok) {
+      throw new Error(completion.error);
     }
 
-    const json = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const raw = json.choices?.[0]?.message?.content ?? '';
-    return JSON.parse(raw);
+    return JSON.parse(completion.content);
   }
 
   private async logReleaseActivity(

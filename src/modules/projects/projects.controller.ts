@@ -41,7 +41,7 @@ export class ProjectsController {
 
   @RequirePermission('module:write')
   @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.projectsService.remove(id);
+  remove(@Param('id') id: string, @CurrentUser() user?: RequestUser) {
+    return this.projectsService.remove(id, user?.id);
   }
 }

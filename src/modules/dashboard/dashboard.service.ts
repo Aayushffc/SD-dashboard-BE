@@ -68,4 +68,15 @@ export class DashboardService {
       recentProjectReleases,
     };
   }
+
+  async getActivityLogs() {
+    const activities = await this.prisma.activityLog.findMany({
+      take: 60,
+      orderBy: { createdAt: 'desc' },
+      include: {
+        actor: { select: { id: true, name: true, email: true } },
+      },
+    });
+    return { activities };
+  }
 }

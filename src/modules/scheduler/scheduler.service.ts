@@ -355,7 +355,26 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
         }),
         this.prisma.project.findMany({
           orderBy: { name: 'asc' },
-          select: { id: true, code: true, name: true },
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            repositories: {
+              orderBy: { fullName: 'asc' },
+              select: {
+                id: true,
+                fullName: true,
+                defaultBranch: true,
+                branches: {
+                  orderBy: [{ isDefault: 'desc' }, { name: 'asc' }],
+                  select: { name: true, isDefault: true },
+                },
+              },
+            },
+            azureConnection: {
+              select: { id: true, organization: true, azureProject: true },
+            },
+          },
         }),
         this.prisma.automationRule.findMany({
           orderBy: [{ isActive: 'desc' }, { createdAt: 'desc' }],
@@ -959,6 +978,20 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     const triggeredExecutions = [];
     for (const rule of rules) {
       const cond = (rule.conditions as Record<string, unknown> | null) ?? {};
+      if (
+        typeof cond.repositoryId === 'string' &&
+        cond.repositoryId.trim() &&
+        dto.context.repositoryId !== cond.repositoryId.trim()
+      ) {
+        continue;
+      }
+      if (
+        typeof cond.azureConnectionId === 'string' &&
+        cond.azureConnectionId.trim() &&
+        dto.context.azureConnectionId !== cond.azureConnectionId.trim()
+      ) {
+        continue;
+      }
       if (
         typeof cond.branch === 'string' &&
         cond.branch.trim() &&

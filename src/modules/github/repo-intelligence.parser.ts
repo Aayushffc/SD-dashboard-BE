@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import ts from 'typescript';
+import { isTestRepoPath } from './repo-test-discovery.parser.js';
 import type {
   CodeSymbolKind,
   EmbeddingChunkType,
@@ -165,10 +166,7 @@ export function classifyRepoFile(filePath: string): RepoFileType {
   if (ext === 'prisma' || normalized.endsWith('/schema.sql') || normalized.includes('/migrations/')) {
     return 'SCHEMA';
   }
-  if (
-    /\.(spec|test)\.[a-z0-9]+$/i.test(base) ||
-    /(^|\/)(__tests__|tests?|e2e)\//i.test(normalized)
-  ) {
+  if (isTestRepoPath(filePath)) {
     return 'TEST';
   }
   if (ext === 'md' || ext === 'mdx' || normalized.startsWith('docs/')) {
@@ -459,6 +457,38 @@ export function resolveImportTarget(
   return null;
 }
 
+export function isResolvableRepoLink(
+  linkPath: string,
+  knownPaths: Set<string>,
+): boolean {
+  const clean = linkPath.trim().replace(/^\/+/, '').replace(/\/+$/, '');
+  if (!clean) return true;
+  if (knownPaths.has(clean)) return true;
+
+  const lowerClean = clean.toLowerCase();
+  const candidates = [
+    `${clean}.md`,
+    `${clean}.mdx`,
+    `${clean}/README.md`,
+    `${clean}/readme.md`,
+    `${clean}.ts`,
+    `${clean}.tsx`,
+    `${clean}.js`,
+  ];
+  for (const candidate of candidates) {
+    if (knownPaths.has(candidate)) return true;
+  }
+
+  const dirPrefix = `${lowerClean}/`;
+  for (const known of knownPaths) {
+    const lowerKnown = known.toLowerCase();
+    if (lowerKnown === lowerClean || lowerKnown.startsWith(dirPrefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function parseMarkdownSections(
   filePath: string,
   content: string,
@@ -480,7 +510,7 @@ export function parseMarkdownSections(
     const codeSnippetsCount = codeMatches ? Math.floor(codeMatches.length / 2) : 0;
 
     const linkedSet = new Set<string>();
-    const mdLinkRegex = /\[[^\]]+\]\(([^)#\s]+)(?:#[^)\s]*)?\)/g;
+    const mdLinkRegex = /\[[^\]]+\]\(([^)#\s?]+)(?:[?#][^)\s]*)?\)/g;
     let m: RegExpExecArray | null;
     while ((m = mdLinkRegex.exec(body)) !== null) {
       const target = m[1].trim();
@@ -488,15 +518,17 @@ export function parseMarkdownSections(
         !target ||
         target.startsWith('http://') ||
         target.startsWith('https://') ||
-        target.startsWith('mailto:')
+        target.startsWith('mailto:') ||
+        target.startsWith('tel:') ||
+        target.startsWith('#')
       ) {
         continue;
       }
       const normalized = target.startsWith('/')
         ? target.slice(1)
         : path.posix.normalize(path.posix.join(docDir === '.' ? '' : docDir, target));
-      if (normalized && !normalized.startsWith('..')) {
-        linkedSet.add(normalized);
+      if (normalized && normalized !== '.' && !normalized.startsWith('..')) {
+        linkedSet.add(normalized.replace(/\/+$/, ''));
       }
     }
 

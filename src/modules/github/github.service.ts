@@ -12,7 +12,14 @@ import { ModuleRef } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import type { DocumentCategory, RepoDocSyncMode } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service.js';
+import {
+  buildGitHubHeaders,
+  fetchGitHubWithTokenList,
+  githubEndpoints,
+  requestGitHub,
+} from '../../common/github/github-client.js';
 import type { RequestUser } from '../../common/interfaces/request-user.interface.js';
+import { SchedulerService } from '../scheduler/scheduler.service.js';
 import type {
   ConnectRepoDto,
   DispatchWorkflowDto,
@@ -23,10 +30,6 @@ import type { RepoWorkspaceService } from './repo-workspace.service.js';
 
 const GITHUB_OAUTH_PROVIDER = 'github-oauth';
 const GITHUB_PAT_PROVIDER = 'github-pat';
-const GITHUB_HEADERS_BASE: Record<string, string> = {
-  Accept: 'application/vnd.github+json',
-  'User-Agent': 'Engineering-Operations-Hub',
-};
 
 interface GitHubStatePayload {
   sub: string;
@@ -193,16 +196,27 @@ function classifyRepoTree(
     'pom.xml',
   ]);
 
+  const ignoredDocPrefixes = [
+    'node_modules/',
+    '.git/',
+    'dist/',
+    'build/',
+    '.next/',
+    'coverage/',
+    'vendor/',
+    '.turbo/',
+  ];
+
   for (const item of tree) {
     if (item.type !== 'blob') continue;
     const p = item.path;
     const lower = p.toLowerCase();
 
     if (
-      (lower.startsWith('docs/') ||
-        lower.startsWith('doc/') ||
-        /^[^/]+\.(md|mdx)$/i.test(p)) &&
-      /\.(md|mdx)$/i.test(lower)
+      /\.(md|mdx)$/i.test(lower) &&
+      !ignoredDocPrefixes.some(
+        (prefix) => lower.startsWith(prefix) || lower.includes(`/${prefix}`),
+      )
     ) {
       docFiles.push({ path: p, size: item.size ?? 0 });
     }
@@ -220,7 +234,7 @@ function classifyRepoTree(
   workflowFiles.sort();
 
   return {
-    docFiles: docFiles.slice(0, 40),
+    docFiles,
     workflowFiles,
     techSignals: Array.from(techSignalSet).sort().slice(0, 20),
   };
@@ -234,6 +248,8 @@ export class GithubService {
     private readonly jwtService: JwtService,
     @Optional()
     private readonly moduleRef?: ModuleRef,
+    @Optional()
+    private readonly schedulerService?: SchedulerService,
   ) {}
 
   private getRepoIntelligence(): RepoIntelligenceService | undefined {
@@ -280,15 +296,38 @@ export class GithubService {
   private async getTokenCandidates(
     userId: string,
     explicitToken?: string | null,
-  ): Promise<{ source: string; token: string }[]> {
-    const candidates: { source: string; token: string }[] = [];
+    preferredAccountId?: string | null,
+  ): Promise<
+    {
+      source: string;
+      token: string;
+      accountId?: string;
+      username?: string;
+      kind?: 'oauth' | 'pat' | 'env';
+    }[]
+  > {
+    const candidates: {
+      source: string;
+      token: string;
+      accountId?: string;
+      username?: string;
+      kind?: 'oauth' | 'pat' | 'env';
+    }[] = [];
     const seen = new Set<string>();
 
-    const push = (source: string, token?: string | null) => {
+    const push = (
+      source: string,
+      token?: string | null,
+      meta?: {
+        accountId?: string;
+        username?: string;
+        kind?: 'oauth' | 'pat' | 'env';
+      },
+    ) => {
       const trimmed = token?.trim();
       if (trimmed && !seen.has(trimmed)) {
         seen.add(trimmed);
-        candidates.push({ source, token: trimmed });
+        candidates.push({ source, token: trimmed, ...meta });
       }
     };
 
@@ -302,23 +341,57 @@ export class GithubService {
           access_token: { not: null },
         },
         orderBy: { updatedAt: 'desc' },
-        select: { provider: true, access_token: true },
+        select: {
+          provider: true,
+          providerAccountId: true,
+          session_state: true,
+          access_token: true,
+        },
       });
 
-      const oauthAccounts = accounts.filter(
-        (a) => a.provider === GITHUB_OAUTH_PROVIDER || a.provider === 'github',
-      );
-      const patAccounts = accounts.filter((a) => a.provider === GITHUB_PAT_PROVIDER);
+      const mapped = accounts.map((acc) => ({
+        accountId: `${acc.provider}::${acc.providerAccountId}`,
+        kind: (acc.provider === GITHUB_PAT_PROVIDER ? 'pat' : 'oauth') as 'oauth' | 'pat',
+        username: acc.session_state ?? undefined,
+        token: acc.access_token,
+      }));
 
-      for (const acc of oauthAccounts) {
-        push('oauth', acc.access_token);
+      if (preferredAccountId) {
+        const preferred = mapped.find((m) => m.accountId === preferredAccountId);
+        if (preferred) {
+          push(preferred.kind === 'pat' ? 'saved-pat' : 'oauth', preferred.token, {
+            accountId: preferred.accountId,
+            username: preferred.username,
+            kind: preferred.kind,
+          });
+        }
       }
-      for (const acc of patAccounts) {
-        push('saved-pat', acc.access_token);
+
+      for (const acc of mapped) {
+        if (acc.kind === 'oauth') {
+          push('oauth', acc.token, {
+            accountId: acc.accountId,
+            username: acc.username,
+            kind: 'oauth',
+          });
+        }
+      }
+      for (const acc of mapped) {
+        if (acc.kind === 'pat') {
+          push('saved-pat', acc.token, {
+            accountId: acc.accountId,
+            username: acc.username,
+            kind: 'pat',
+          });
+        }
       }
     }
 
-    push('env-token', this.configService.get<string>('integrations.githubToken'));
+    push('env-token', this.configService.get<string>('integrations.githubToken'), {
+      accountId: 'env::github-token',
+      username: 'Environment Token',
+      kind: 'env',
+    });
 
     // Workspace-wide fallback so Entra/new users or background syncs never hit GitHub's 60 req/hr unauthenticated IP rate limit when another workspace account has connected GitHub
     const workspaceAccounts = await this.prisma.account.findMany({
@@ -329,14 +402,21 @@ export class GithubService {
       },
       orderBy: { updatedAt: 'desc' },
       take: 8,
-      select: { provider: true, access_token: true },
+      select: {
+        provider: true,
+        providerAccountId: true,
+        session_state: true,
+        access_token: true,
+      },
     });
 
     for (const acc of workspaceAccounts) {
-      push(
-        acc.provider === GITHUB_PAT_PROVIDER ? 'workspace-pat' : 'workspace-oauth',
-        acc.access_token,
-      );
+      const kind = acc.provider === GITHUB_PAT_PROVIDER ? 'pat' : 'oauth';
+      push(kind === 'pat' ? 'workspace-pat' : 'workspace-oauth', acc.access_token, {
+        accountId: `${acc.provider}::${acc.providerAccountId}`,
+        username: acc.session_state ?? undefined,
+        kind,
+      });
     }
 
     return candidates;
@@ -350,6 +430,7 @@ export class GithubService {
       headers?: Record<string, string>;
       body?: string;
       explicitToken?: string | null;
+      preferredAccountId?: string | null;
     } = {},
   ): Promise<{ response: Response; tokenUsed: string | null }> {
     return this.fetchWithTokenFallback(userId, url, options);
@@ -363,44 +444,23 @@ export class GithubService {
       headers?: Record<string, string>;
       body?: string;
       explicitToken?: string | null;
+      preferredAccountId?: string | null;
     } = {},
   ): Promise<{ response: Response; tokenUsed: string | null }> {
-    const candidates = await this.getTokenCandidates(userId, options.explicitToken);
-    if (candidates.length === 0) {
-      const response = await fetch(url, {
-        method: options.method ?? 'GET',
-        headers: { ...GITHUB_HEADERS_BASE, ...options.headers },
+    const candidates = await this.getTokenCandidates(
+      userId,
+      options.explicitToken,
+      options.preferredAccountId,
+    );
+    return fetchGitHubWithTokenList(
+      url,
+      candidates.map((c) => c.token),
+      {
+        method: options.method,
+        headers: options.headers,
         body: options.body,
-      });
-      return { response, tokenUsed: null };
-    }
-
-    let lastResponse: Response | null = null;
-    let lastToken: string | null = null;
-
-    for (const candidate of candidates) {
-      const response = await fetch(url, {
-        method: options.method ?? 'GET',
-        headers: {
-          ...GITHUB_HEADERS_BASE,
-          ...options.headers,
-          Authorization: `Bearer ${candidate.token}`,
-        },
-        body: options.body,
-      });
-      lastResponse = response;
-      lastToken = candidate.token;
-
-      if (response.ok) {
-        return { response, tokenUsed: candidate.token };
-      }
-
-      if (response.status !== 401 && response.status !== 403 && response.status !== 404) {
-        return { response, tokenUsed: candidate.token };
-      }
-    }
-
-    return { response: lastResponse as Response, tokenUsed: lastToken };
+      },
+    );
   }
 
   private async buildGitHubErrorMessage(
@@ -443,24 +503,39 @@ export class GithubService {
     return `GitHub API error (${res.status}) during ${context}${ghMessage ? `: ${ghMessage}` : '.'}`;
   }
 
+  private readonly orgCache = new Map<string, { orgs: string[]; expiresAt: number }>();
+
   private async fetchTokenOrganizations(token: string): Promise<string[]> {
+    const now = Date.now();
+    const cached = this.orgCache.get(token);
+    if (cached && cached.expiresAt > now) {
+      return cached.orgs;
+    }
+
     try {
-      const res = await fetch('https://api.github.com/user/orgs?per_page=50', {
-        headers: {
-          ...GITHUB_HEADERS_BASE,
-          Authorization: `Bearer ${token}`,
-        },
-        signal: AbortSignal.timeout(4000),
+      const res = await requestGitHub(githubEndpoints.userOrgs(50), {
+        token,
+        timeoutMs: 4000,
       });
       if (!res.ok) return [];
       const orgs = (await res.json()) as Array<{ login?: string }>;
-      return orgs
+      const list = orgs
         .map((o) => o.login)
         .filter((v): v is string => Boolean(v))
         .sort((a, b) => a.localeCompare(b));
+      this.orgCache.set(token, { orgs: list, expiresAt: now + 60_000 });
+      return list;
     } catch {
       return [];
     }
+  }
+
+  async getOAuthSummary(userId: string) {
+    const oauthStatus = await this.getOAuthStatus(userId);
+    return {
+      oauthStatus,
+      hasEnvToken: Boolean(this.configService.get<string>('integrations.githubToken')),
+    };
   }
 
   async getOAuthStatus(userId: string) {
@@ -542,7 +617,6 @@ export class GithubService {
       redirect_uri: cfg.redirectUri,
       scope: 'repo workflow read:org read:user',
       state,
-      prompt: 'select_account',
     });
 
     return {
@@ -613,11 +687,8 @@ export class GithubService {
       )}`;
     }
 
-    const userRes = await fetch('https://api.github.com/user', {
-      headers: {
-        ...GITHUB_HEADERS_BASE,
-        Authorization: `Bearer ${tokenJson.access_token}`,
-      },
+    const userRes = await requestGitHub(githubEndpoints.user(), {
+      token: tokenJson.access_token,
     });
 
     if (!userRes.ok) {
@@ -626,11 +697,22 @@ export class GithubService {
 
     const ghUser = (await userRes.json()) as { id: number; login: string };
 
+    const scopedProviderAccountId = `${payload.sub}-${ghUser.id}`;
+
+    // Migrate/cleanup legacy unscoped row for this user if present so one user never stores duplicate rows for the same GitHub account
+    await this.prisma.account.deleteMany({
+      where: {
+        userId: payload.sub,
+        provider: GITHUB_OAUTH_PROVIDER,
+        providerAccountId: String(ghUser.id),
+      },
+    });
+
     await this.prisma.account.upsert({
       where: {
         provider_providerAccountId: {
           provider: GITHUB_OAUTH_PROVIDER,
-          providerAccountId: String(ghUser.id),
+          providerAccountId: scopedProviderAccountId,
         },
       },
       update: {
@@ -644,7 +726,7 @@ export class GithubService {
         userId: payload.sub,
         type: 'oauth',
         provider: GITHUB_OAUTH_PROVIDER,
-        providerAccountId: String(ghUser.id),
+        providerAccountId: scopedProviderAccountId,
         access_token: tokenJson.access_token,
         token_type: tokenJson.token_type ?? 'bearer',
         scope: tokenJson.scope ?? 'repo workflow read:org read:user',
@@ -664,11 +746,8 @@ export class GithubService {
 
   async savePatToken(userId: string, token: string) {
     const trimmed = token.trim();
-    const userRes = await fetch('https://api.github.com/user', {
-      headers: {
-        ...GITHUB_HEADERS_BASE,
-        Authorization: `Bearer ${trimmed}`,
-      },
+    const userRes = await requestGitHub(githubEndpoints.user(), {
+      token: trimmed,
     });
 
     if (!userRes.ok) {
@@ -705,6 +784,7 @@ export class GithubService {
       },
     });
 
+    this.orgCache.delete(trimmed);
     return { saved: true, githubUsername: ghUser.login };
   }
 
@@ -733,6 +813,7 @@ export class GithubService {
     if (deleted.count === 0) {
       throw new NotFoundException('Connected GitHub account not found.');
     }
+    this.orgCache.clear();
     return { removed: true };
   }
 
@@ -743,9 +824,18 @@ export class GithubService {
     return { cleared: true };
   }
 
-  async listAccessibleRepos(userId: string) {
-    const candidates = await this.getTokenCandidates(userId);
-    if (candidates.length === 0) {
+  async listAccessibleRepos(userId: string, requestedAccountId?: string | null) {
+    const allCandidates = await this.getTokenCandidates(userId);
+    const userCandidates = allCandidates.filter(
+      (c) => c.source === 'oauth' || c.source === 'saved-pat',
+    );
+    const baseCandidates =
+      userCandidates.length > 0 ? userCandidates : allCandidates;
+    const targetCandidates = requestedAccountId
+      ? baseCandidates.filter((c) => c.accountId === requestedAccountId)
+      : baseCandidates;
+
+    if (targetCandidates.length === 0) {
       throw new BadRequestException(
         'Connect your GitHub account via OAuth or save a PAT first to browse your repositories.',
       );
@@ -762,34 +852,39 @@ export class GithubService {
         isPrivate: boolean;
         defaultBranch: string;
         url: string;
+        accountId: string | null;
+        accountUsername: string | null;
+        accountKind: 'oauth' | 'pat' | 'env' | null;
+        accountIds: string[];
       }
     >();
 
-    for (const candidate of candidates) {
-      const res = await fetch(
-        'https://api.github.com/user/repos?affiliation=owner,collaborator,organization_member&sort=updated&per_page=80',
-        {
-          headers: {
-            ...GITHUB_HEADERS_BASE,
-            Authorization: `Bearer ${candidate.token}`,
-          },
-        },
-      );
-      if (!res.ok) continue;
+    for (const candidate of targetCandidates) {
+      for (let page = 1; page <= 5; page += 1) {
+        const res = await requestGitHub(githubEndpoints.userRepos(page, 100), {
+          token: candidate.token,
+        });
+        if (!res.ok) break;
 
-      const repos = (await res.json()) as {
-        id: number;
-        full_name: string;
-        name: string;
-        description: string | null;
-        private: boolean;
-        default_branch: string;
-        html_url: string;
-        owner?: { login?: string };
-      }[];
+        const repos = (await res.json()) as {
+          id: number;
+          full_name: string;
+          name: string;
+          description: string | null;
+          private: boolean;
+          default_branch: string;
+          html_url: string;
+          owner?: { login?: string };
+        }[];
 
-      for (const r of repos) {
-        if (!repoMap.has(r.id)) {
+        for (const r of repos) {
+          const existing = repoMap.get(r.id);
+          if (existing) {
+            if (candidate.accountId && !existing.accountIds.includes(candidate.accountId)) {
+              existing.accountIds.push(candidate.accountId);
+            }
+            continue;
+          }
           repoMap.set(r.id, {
             id: r.id,
             fullName: r.full_name,
@@ -799,8 +894,14 @@ export class GithubService {
             isPrivate: r.private,
             defaultBranch: r.default_branch,
             url: r.html_url,
+            accountId: candidate.accountId ?? null,
+            accountUsername: candidate.username ?? null,
+            accountKind: candidate.kind ?? null,
+            accountIds: candidate.accountId ? [candidate.accountId] : [],
           });
         }
+
+        if (repos.length < 100) break;
       }
     }
 
@@ -832,7 +933,7 @@ export class GithubService {
         }),
         this.prisma.gitHubPullRequest.findMany({
           take: 40,
-          orderBy: [{ updatedAt: 'desc' }],
+          orderBy: [{ prNumber: 'desc' }],
           include: {
             repository: { select: { id: true, fullName: true } },
           },
@@ -869,6 +970,7 @@ export class GithubService {
       dto.token,
       dto.importReadmeToDocs ?? false,
       userId,
+      dto.accountId,
     );
   }
 
@@ -882,6 +984,8 @@ export class GithubService {
       token,
       false,
       userId,
+      null,
+      { forceFullIndex: true, syncLinkedDocs: true },
     );
   }
 
@@ -962,11 +1066,15 @@ export class GithubService {
 
   async getRepoDetails(userId: string, repositoryId: string) {
     const repo = await this.getRepositoryOrThrow(repositoryId);
-    const base = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
-
     const [workflowsAttempt, branchesAttempt, treeSummary] = await Promise.all([
-      this.fetchWithTokenFallback(userId, `${base}/actions/workflows?per_page=30`),
-      this.fetchWithTokenFallback(userId, `${base}/branches?per_page=30`),
+      this.fetchWithTokenFallback(
+        userId,
+        githubEndpoints.workflows(repo.owner, repo.repo, 30),
+      ),
+      this.fetchWithTokenFallback(
+        userId,
+        githubEndpoints.branches(repo.owner, repo.repo, 30),
+      ),
       this.fetchRepoTreeSummary(userId, repo.owner, repo.repo, repo.defaultBranch),
     ]);
 
@@ -1081,28 +1189,37 @@ export class GithubService {
         repo.defaultBranch,
         dto.token,
       );
-      targetPaths = tree.docFiles.map((d) => d.path).slice(0, 15);
+      targetPaths = tree.docFiles.map((d) => d.path);
     }
 
     const importedTitles: string[] = [];
-    for (const filePath of targetPaths) {
-      const content = await this.fetchRawRepoFile(
-        userId,
-        repo.owner,
-        repo.repo,
-        filePath,
-        dto.token,
+    for (let i = 0; i < targetPaths.length; i += 8) {
+      const batch = targetPaths.slice(i, i + 8);
+      const batchContents = await Promise.all(
+        batch.map(async (filePath) => ({
+          filePath,
+          content: await this.fetchRawRepoFile(
+            userId,
+            repo.owner,
+            repo.repo,
+            filePath,
+            dto.token,
+          ),
+        })),
       );
-      if (!content) continue;
-
-      const title = await this.upsertRepoDocument({
-        fullName: repo.fullName,
-        filePath,
-        content,
-        projectId: repo.projectId,
-        authorId: userId,
-      });
-      importedTitles.push(title);
+      for (const item of batchContents) {
+        if (!item.content) continue;
+        const title = await this.upsertRepoDocument({
+          fullName: repo.fullName,
+          filePath: item.filePath,
+          content: item.content,
+          projectId: repo.projectId,
+          authorId: userId,
+          repositoryId: repo.id,
+          branch: repo.defaultBranch,
+        });
+        importedTitles.push(title);
+      }
     }
 
     return {
@@ -1118,7 +1235,7 @@ export class GithubService {
     dto: DispatchWorkflowDto,
   ) {
     const repo = await this.getRepositoryOrThrow(repositoryId);
-    const url = `https://api.github.com/repos/${repo.owner}/${repo.repo}/actions/workflows/${encodeURIComponent(workflowId)}/dispatches`;
+    const url = githubEndpoints.workflowDispatch(repo.owner, repo.repo, workflowId);
 
     const { response, tokenUsed } = await this.fetchWithTokenFallback(userId, url, {
       method: 'POST',
@@ -1157,7 +1274,7 @@ export class GithubService {
   ) {
     const repo = await this.getRepositoryOrThrow(repositoryId);
     const action = failedOnly ? 'rerun-failed-jobs' : 'rerun';
-    const url = `https://api.github.com/repos/${repo.owner}/${repo.repo}/actions/runs/${encodeURIComponent(githubRunId)}/${action}`;
+    const url = githubEndpoints.runAction(repo.owner, repo.repo, githubRunId, action);
 
     const { response, tokenUsed } = await this.fetchWithTokenFallback(userId, url, {
       method: 'POST',
@@ -1197,17 +1314,13 @@ export class GithubService {
     repo: string,
     filePath: string,
     explicitToken?: string | null,
+    ref?: string | null,
   ): Promise<string | null> {
-    const encoded = filePath
-      .split('/')
-      .map((seg) => encodeURIComponent(seg))
-      .join('/');
-
     const { response } = await this.fetchWithTokenFallback(
       userId,
-      `https://api.github.com/repos/${owner}/${repo}/contents/${encoded}`,
+      githubEndpoints.contents(owner, repo, filePath, ref),
       {
-        headers: { Accept: 'application/vnd.github.raw+json' },
+        headers: buildGitHubHeaders(undefined, { raw: true }),
         explicitToken,
       },
     );
@@ -1225,7 +1338,7 @@ export class GithubService {
   ): Promise<RepoTreeSummary> {
     const { response } = await this.fetchWithTokenFallback(
       userId,
-      `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
+      githubEndpoints.tree(owner, repo, branch, true),
       { explicitToken },
     );
 
@@ -1246,6 +1359,8 @@ export class GithubService {
     content: string;
     projectId: string;
     authorId: string;
+    repositoryId?: string;
+    branch?: string;
   }): Promise<string> {
     const cleanPath = params.filePath.replace(/^\/+/, '');
     const isRootReadme = cleanPath.toLowerCase() === 'readme.md';
@@ -1268,14 +1383,40 @@ export class GithubService {
     });
 
     if (existingDoc) {
+      if (existingDoc.syncStatus === 'PR_OPEN') {
+        return existingDoc.title;
+      }
+      if (
+        existingDoc.content === params.content &&
+        existingDoc.importedContent === params.content &&
+        existingDoc.projectId === params.projectId &&
+        (!params.repositoryId || existingDoc.repositoryId === params.repositoryId)
+      ) {
+        return existingDoc.title;
+      }
+
+      const nextVersion = existingDoc.version + 1;
       await this.prisma.document.update({
         where: { id: existingDoc.id },
         data: {
           title,
           content: params.content,
+          importedContent: params.content,
           category,
-          version: existingDoc.version + 1,
+          version: nextVersion,
           projectId: params.projectId,
+          ...(params.repositoryId ? { repositoryId: params.repositoryId } : {}),
+          filePath: cleanPath,
+          ...(params.branch ? { branch: params.branch } : {}),
+          syncStatus: 'SYNCED',
+          revisions: {
+            create: {
+              version: nextVersion,
+              content: params.content,
+              summary: `Synced from ${params.fullName}:${cleanPath}`,
+              editedById: params.authorId,
+            },
+          },
         },
       });
     } else {
@@ -1285,8 +1426,21 @@ export class GithubService {
           slug: docSlug,
           category,
           content: params.content,
+          importedContent: params.content,
           projectId: params.projectId,
           authorId: params.authorId,
+          ...(params.repositoryId ? { repositoryId: params.repositoryId } : {}),
+          filePath: cleanPath,
+          ...(params.branch ? { branch: params.branch } : {}),
+          syncStatus: 'SYNCED',
+          revisions: {
+            create: {
+              version: 1,
+              content: params.content,
+              summary: `Imported from ${params.fullName}:${cleanPath}`,
+              editedById: params.authorId,
+            },
+          },
         },
       });
     }
@@ -1300,11 +1454,12 @@ export class GithubService {
     repo: string,
     explicitToken?: string | null,
     fetchExtraDocs = false,
+    preferredAccountId?: string | null,
   ) {
     const repoAttempt = await this.fetchWithTokenFallback(
       userId,
-      `https://api.github.com/repos/${owner}/${repo}`,
-      { explicitToken },
+      githubEndpoints.repo(owner, repo),
+      { explicitToken, preferredAccountId },
     );
 
     if (!repoAttempt.response.ok) {
@@ -1332,20 +1487,20 @@ export class GithubService {
     const [readmeAttempt, runsAttempt, prsAttempt, treeSummary] = await Promise.all([
       this.fetchWithTokenFallback(
         userId,
-        `https://api.github.com/repos/${owner}/${repo}/readme`,
+        githubEndpoints.readme(owner, repo),
         {
-          headers: { Accept: 'application/vnd.github.raw+json' },
+          headers: buildGitHubHeaders(undefined, { raw: true }),
           explicitToken: effectiveToken,
         },
       ),
       this.fetchWithTokenFallback(
         userId,
-        `https://api.github.com/repos/${owner}/${repo}/actions/runs?per_page=15`,
+        githubEndpoints.runs(owner, repo, 15),
         { explicitToken: effectiveToken },
       ),
       this.fetchWithTokenFallback(
         userId,
-        `https://api.github.com/repos/${owner}/${repo}/pulls?state=all&per_page=30`,
+        githubEndpoints.pulls(owner, repo, { state: 'all', perPage: 30 }),
         { explicitToken: effectiveToken },
       ),
       this.fetchRepoTreeSummary(
@@ -1392,14 +1547,15 @@ export class GithubService {
       : [];
 
     const docsFolderFiles = fetchExtraDocs
-      ? treeSummary.docFiles
-          .filter((d) => d.path.toLowerCase() !== 'readme.md')
-          .slice(0, 10)
+      ? treeSummary.docFiles.filter((d) => d.path.toLowerCase() !== 'readme.md')
       : [];
 
-    const extraDocs = fetchExtraDocs
-      ? await Promise.all(
-          docsFolderFiles.map(async (d) => ({
+    const extraDocs: { path: string; content: string | null }[] = [];
+    if (fetchExtraDocs) {
+      for (let i = 0; i < docsFolderFiles.length; i += 8) {
+        const batch = docsFolderFiles.slice(i, i + 8);
+        const fetched = await Promise.all(
+          batch.map(async (d) => ({
             path: d.path,
             content: await this.fetchRawRepoFile(
               userId,
@@ -1409,8 +1565,10 @@ export class GithubService {
               effectiveToken,
             ),
           })),
-        )
-      : [];
+        );
+        extraDocs.push(...fetched);
+      }
+    }
 
     return {
       repoJson,
@@ -1418,9 +1576,76 @@ export class GithubService {
       extraDocs: extraDocs.filter(
         (d): d is { path: string; content: string } => Boolean(d.content),
       ),
+      treeSummary,
       runs: runsJson.workflow_runs ?? [],
       prs: Array.isArray(prsJson) ? prsJson : [],
     };
+  }
+
+  private async enrichPullRequestsWithChangedFiles<
+    T extends { number: number; state: string },
+  >(
+    userId: string,
+    owner: string,
+    repo: string,
+    prs: T[],
+    repositoryId?: string,
+    explicitToken?: string | null,
+    preferredAccountId?: string | null,
+  ): Promise<Map<number, number>> {
+    const counts = new Map<number, number>();
+    if (prs.length === 0) return counts;
+
+    if (repositoryId) {
+      const existing = await this.prisma.gitHubPullRequest.findMany({
+        where: {
+          repositoryId,
+          prNumber: { in: prs.map((p) => p.number) },
+        },
+        select: { prNumber: true, changedFilesCount: true },
+      });
+      for (const row of existing) {
+        if (row.changedFilesCount > 0) {
+          counts.set(row.prNumber, row.changedFilesCount);
+        }
+      }
+    }
+
+    const toFetch = prs.filter(
+      (pr) => pr.state === 'open' || !counts.has(pr.number),
+    );
+    for (let i = 0; i < toFetch.length; i += 6) {
+      const batch = toFetch.slice(i, i + 6);
+      const results = await Promise.all(
+        batch.map(async (pr) => {
+          try {
+            const attempt = await this.fetchWithTokenFallback(
+              userId,
+              githubEndpoints.pull(owner, repo, pr.number),
+              { explicitToken, preferredAccountId },
+            );
+            if (!attempt.response.ok) return null;
+            const detail = (await attempt.response.json()) as {
+              changed_files?: number;
+            };
+            return {
+              number: pr.number,
+              changedFilesCount:
+                typeof detail.changed_files === 'number' ? detail.changed_files : 0,
+            };
+          } catch {
+            return null;
+          }
+        }),
+      );
+      for (const item of results) {
+        if (item) {
+          counts.set(item.number, item.changedFilesCount);
+        }
+      }
+    }
+
+    return counts;
   }
 
   private async requireRepoHubProject(
@@ -1445,15 +1670,18 @@ export class GithubService {
     explicitToken: string | null | undefined,
     importReadmeToDocs: boolean,
     userId: string,
+    preferredAccountId?: string | null,
+    options?: { forceFullIndex?: boolean; syncLinkedDocs?: boolean },
   ) {
     const hubProject = await this.requireRepoHubProject(projectId);
-    const { repoJson, readmeContent, extraDocs, runs, prs } =
+    const { repoJson, readmeContent, extraDocs, treeSummary, runs, prs } =
       await this.fetchGitHubSyncPayload(
         userId,
         owner,
         repo,
         explicitToken,
         importReadmeToDocs,
+        preferredAccountId,
       );
     const now = new Date();
     const openPrCount = prs.filter((p) => p.state === 'open').length;
@@ -1530,7 +1758,18 @@ export class GithubService {
       });
     }
 
+    const prChangedCounts = await this.enrichPullRequestsWithChangedFiles(
+      userId,
+      owner,
+      repo,
+      prs,
+      savedRepo.id,
+      explicitToken,
+      preferredAccountId,
+    );
+
     for (const pr of prs) {
+      const changedFilesCount = prChangedCounts.get(pr.number);
       await this.prisma.gitHubPullRequest.upsert({
         where: {
           repositoryId_prNumber: {
@@ -1545,6 +1784,7 @@ export class GithubService {
           sourceBranch: pr.head?.ref ?? null,
           targetBranch: pr.base?.ref ?? null,
           htmlUrl: pr.html_url,
+          ...(changedFilesCount !== undefined ? { changedFilesCount } : {}),
         },
         create: {
           repositoryId: savedRepo.id,
@@ -1555,6 +1795,7 @@ export class GithubService {
           sourceBranch: pr.head?.ref ?? null,
           targetBranch: pr.base?.ref ?? null,
           htmlUrl: pr.html_url,
+          changedFilesCount: changedFilesCount ?? 0,
         },
       });
     }
@@ -1568,6 +1809,8 @@ export class GithubService {
           content: readmeContent,
           projectId: savedRepo.projectId,
           authorId: userId,
+          repositoryId: savedRepo.id,
+          branch: repoJson.default_branch,
         });
         docsImportedCount += 1;
       }
@@ -1579,8 +1822,62 @@ export class GithubService {
           content: doc.content,
           projectId: savedRepo.projectId,
           authorId: userId,
+          repositoryId: savedRepo.id,
+          branch: repoJson.default_branch,
         });
         docsImportedCount += 1;
+      }
+    } else if (options?.syncLinkedDocs) {
+      const linkedDocs = await this.prisma.document.findMany({
+        where: { repositoryId: savedRepo.id, filePath: { not: null } },
+        select: { filePath: true, syncStatus: true },
+      });
+
+      if (linkedDocs.length > 0) {
+        const linkedPathSet = new Set(
+          linkedDocs
+            .map((d) => d.filePath)
+            .filter((p): p is string => Boolean(p)),
+        );
+        const editableLinkedPaths = linkedDocs
+          .filter((d) => d.syncStatus !== 'PR_OPEN' && Boolean(d.filePath))
+          .map((d) => d.filePath as string);
+        const newDocPaths = treeSummary.docFiles
+          .map((d) => d.path)
+          .filter((p) => !linkedPathSet.has(p));
+        const pathsToRefresh = Array.from(
+          new Set([...editableLinkedPaths, ...newDocPaths]),
+        );
+
+        for (let i = 0; i < pathsToRefresh.length; i += 8) {
+          const batch = pathsToRefresh.slice(i, i + 8);
+          const fetched = await Promise.all(
+            batch.map(async (filePath) => ({
+              filePath,
+              content: await this.fetchRawRepoFile(
+                userId,
+                owner,
+                repo,
+                filePath,
+                explicitToken,
+                repoJson.default_branch,
+              ),
+            })),
+          );
+          for (const item of fetched) {
+            if (!item.content) continue;
+            await this.upsertRepoDocument({
+              fullName: repoJson.full_name,
+              filePath: item.filePath,
+              content: item.content,
+              projectId: savedRepo.projectId,
+              authorId: userId,
+              repositoryId: savedRepo.id,
+              branch: repoJson.default_branch,
+            });
+            docsImportedCount += 1;
+          }
+        }
       }
     }
 
@@ -1596,7 +1893,11 @@ export class GithubService {
         .indexRepository({
           repositoryId: savedRepo.id,
           userId,
-          mode: savedRepo.indexedCommitSha ? 'incremental' : 'full',
+          mode:
+            options?.forceFullIndex || !savedRepo.indexedCommitSha
+              ? 'full'
+              : 'incremental',
+          deep: false,
           explicitToken,
         })
         .catch(() => undefined);
@@ -1641,11 +1942,16 @@ export class GithubService {
     const [tagsRes, prsRes] = await Promise.all([
       this.fetchWithTokenFallback(
         params.userId,
-        `https://api.github.com/repos/${owner}/${repo}/tags?per_page=20`,
+        githubEndpoints.tags(owner, repo, 20),
       ),
       this.fetchWithTokenFallback(
         params.userId,
-        `https://api.github.com/repos/${owner}/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=40`,
+        githubEndpoints.pulls(owner, repo, {
+          state: 'closed',
+          sort: 'updated',
+          direction: 'desc',
+          perPage: 40,
+        }),
       ),
     ]);
 
@@ -1670,7 +1976,7 @@ export class GithubService {
     if (params.baseRef && params.headRef) {
       const cmpRes = await this.fetchWithTokenFallback(
         params.userId,
-        `https://api.github.com/repos/${owner}/${repo}/compare/${encodeURIComponent(params.baseRef)}...${encodeURIComponent(params.headRef)}`,
+        githubEndpoints.compare(owner, repo, params.baseRef, params.headRef),
       );
       if (cmpRes.response.ok) {
         const cmpJson = (await cmpRes.response.json()) as {
@@ -1689,10 +1995,9 @@ export class GithubService {
         }));
       }
     } else {
-      const refQuery = params.headRef ? `?sha=${encodeURIComponent(params.headRef)}&per_page=25` : '?per_page=25';
       const commitsRes = await this.fetchWithTokenFallback(
         params.userId,
-        `https://api.github.com/repos/${owner}/${repo}/commits${refQuery}`,
+        githubEndpoints.commits(owner, repo, { sha: params.headRef, perPage: 25 }),
       );
       if (commitsRes.response.ok) {
         const list = (await commitsRes.response.json()) as Array<{
@@ -1751,8 +2056,8 @@ export class GithubService {
 
     const isUpdate = Boolean(params.existingExternalReleaseId);
     const url = isUpdate
-      ? `https://api.github.com/repos/${owner}/${repo}/releases/${params.existingExternalReleaseId}`
-      : `https://api.github.com/repos/${owner}/${repo}/releases`;
+      ? githubEndpoints.release(owner, repo, params.existingExternalReleaseId!)
+      : githubEndpoints.releases(owner, repo);
 
     const payload = {
       tag_name: params.tagName,
@@ -1785,10 +2090,9 @@ export class GithubService {
 
   async getRepoBranchesAndTags(userId: string, repositoryId: string) {
     const repo = await this.getRepositoryOrThrow(repositoryId);
-    const base = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
     const [branchesRes, tagsRes] = await Promise.all([
-      this.fetchWithTokenFallback(userId, `${base}/branches?per_page=50`),
-      this.fetchWithTokenFallback(userId, `${base}/tags?per_page=30`),
+      this.fetchWithTokenFallback(userId, githubEndpoints.branches(repo.owner, repo.repo, 50)),
+      this.fetchWithTokenFallback(userId, githubEndpoints.tags(repo.owner, repo.repo, 30)),
     ]);
 
     const branches = branchesRes.response.ok
@@ -1830,11 +2134,12 @@ export class GithubService {
   } | null> {
     const [owner, repo] = fullName.split('/');
     if (!owner || !repo) return null;
-    const base = `https://api.github.com/repos/${owner}/${repo}`;
-
     const [prRes, commitsRes] = await Promise.all([
-      this.fetchWithTokenFallback(userId, `${base}/pulls/${prNumber}`),
-      this.fetchWithTokenFallback(userId, `${base}/pulls/${prNumber}/commits?per_page=50`),
+      this.fetchWithTokenFallback(userId, githubEndpoints.pull(owner, repo, prNumber)),
+      this.fetchWithTokenFallback(
+        userId,
+        githubEndpoints.pullCommits(owner, repo, prNumber, 50),
+      ),
     ]);
     if (!prRes.response.ok) return null;
 
@@ -1885,6 +2190,7 @@ export class GithubService {
     repositoryId: string,
     requestedBranch?: string | null,
     requestedPrNumber?: number | null,
+    page = 1,
   ) {
     const repo = await this.getRepositoryOrThrow(repositoryId);
     const refs = await this.getRepoBranchesAndTags(userId, repositoryId);
@@ -1892,16 +2198,27 @@ export class GithubService {
       requestedBranch && refs.branches.includes(requestedBranch)
         ? requestedBranch
         : repo.defaultBranch;
+    const safePage = Math.max(1, Math.floor(page || 1));
 
-    const base = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
     const [prsAttempt, commitsAttempt] = await Promise.all([
       this.fetchWithTokenFallback(
         userId,
-        `${base}/pulls?state=closed&base=${encodeURIComponent(selectedBranch)}&sort=updated&direction=desc&per_page=20`,
+        githubEndpoints.pulls(repo.owner, repo.repo, {
+          state: 'closed',
+          base: selectedBranch,
+          sort: 'updated',
+          direction: 'desc',
+          perPage: 50,
+          page: safePage,
+        }),
       ),
       this.fetchWithTokenFallback(
         userId,
-        `${base}/commits?sha=${encodeURIComponent(selectedBranch)}&per_page=10`,
+        githubEndpoints.commits(repo.owner, repo.repo, {
+          sha: selectedBranch,
+          perPage: 20,
+          page: safePage,
+        }),
       ),
     ]);
 
@@ -1924,10 +2241,11 @@ export class GithubService {
       .filter((pr) => Boolean(pr.merged_at))
       .sort(
         (a, b) =>
-          new Date(b.merged_at ?? 0).getTime() - new Date(a.merged_at ?? 0).getTime(),
+          new Date(b.merged_at ?? 0).getTime() - new Date(a.merged_at ?? 0).getTime() ||
+          b.number - a.number,
       );
 
-    const recentMergedPrs = mergedPrs.slice(0, 10).map((pr) => ({
+    const recentMergedPrs = mergedPrs.map((pr) => ({
       number: pr.number,
       title: pr.title,
       author: pr.user?.login ?? 'GitHub',
@@ -1943,9 +2261,10 @@ export class GithubService {
         ? requestedPrNumber
         : recentMergedPrs[0]?.number ?? null;
 
-    const latestPr = targetPrNumber
-      ? await this.getPullRequestWithCommits(userId, repo.fullName, targetPrNumber)
-      : null;
+    const latestPr =
+      safePage === 1 && targetPrNumber
+        ? await this.getPullRequestWithCommits(userId, repo.fullName, targetPrNumber)
+        : null;
 
     const recentCommits = commitsAttempt.response.ok
       ? ((await commitsAttempt.response.json()) as Array<{
@@ -1972,9 +2291,236 @@ export class GithubService {
       branches: refs.branches,
       tags: refs.tags,
       selectedBranch,
+      page: safePage,
+      hasMorePrs: rawPrs.length === 50,
+      hasMoreCommits: recentCommits.length === 20,
       latestPr,
       recentMergedPrs,
       recentCommits,
+    };
+  }
+
+  async getRepositoryPullRequests(
+    userId: string,
+    repositoryId: string,
+    page = 1,
+    state: 'all' | 'open' | 'closed' = 'all',
+  ) {
+    const repo = await this.getRepositoryOrThrow(repositoryId);
+    const safePage = Math.max(1, Math.floor(page || 1));
+    const url = githubEndpoints.pulls(repo.owner, repo.repo, {
+      state,
+      sort: 'created',
+      direction: 'desc',
+      perPage: 30,
+      page: safePage,
+    });
+    const attempt = await this.fetchWithTokenFallback(userId, url);
+    if (!attempt.response.ok) {
+      const msg = await this.buildGitHubErrorMessage(
+        attempt.response,
+        `loading pull requests for ${repo.fullName}`,
+        repo.owner,
+        Boolean(attempt.tokenUsed),
+      );
+      throw new BadRequestException(msg);
+    }
+
+    const prs = (await attempt.response.json()) as {
+      number: number;
+      title: string;
+      state: string;
+      merged_at?: string | null;
+      html_url: string;
+      created_at?: string;
+      updated_at?: string;
+      user?: { login?: string } | null;
+      head?: { ref?: string };
+      base?: { ref?: string };
+    }[];
+
+    const prChangedCounts = await this.enrichPullRequestsWithChangedFiles(
+      userId,
+      repo.owner,
+      repo.repo,
+      prs,
+      repo.id,
+    );
+
+    for (const pr of prs) {
+      const changedFilesCount = prChangedCounts.get(pr.number);
+      await this.prisma.gitHubPullRequest.upsert({
+        where: {
+          repositoryId_prNumber: {
+            repositoryId: repo.id,
+            prNumber: pr.number,
+          },
+        },
+        update: {
+          title: pr.title,
+          state: pr.merged_at ? 'merged' : pr.state,
+          author: pr.user?.login ?? null,
+          sourceBranch: pr.head?.ref ?? null,
+          targetBranch: pr.base?.ref ?? null,
+          htmlUrl: pr.html_url,
+          ...(changedFilesCount !== undefined ? { changedFilesCount } : {}),
+        },
+        create: {
+          repositoryId: repo.id,
+          prNumber: pr.number,
+          title: pr.title,
+          state: pr.merged_at ? 'merged' : pr.state,
+          author: pr.user?.login ?? null,
+          sourceBranch: pr.head?.ref ?? null,
+          targetBranch: pr.base?.ref ?? null,
+          htmlUrl: pr.html_url,
+          changedFilesCount: changedFilesCount ?? 0,
+        },
+      });
+    }
+
+    const items = prs
+      .map((pr) => ({
+        id: `${repo.id}-${pr.number}`,
+        prNumber: pr.number,
+        title: pr.title,
+        state: pr.merged_at ? 'merged' : pr.state,
+        author: pr.user?.login ?? null,
+        sourceBranch: pr.head?.ref ?? null,
+        targetBranch: pr.base?.ref ?? null,
+        htmlUrl: pr.html_url,
+        changedFilesCount: prChangedCounts.get(pr.number) ?? 0,
+        mergedAt: pr.merged_at ?? null,
+        createdAt: pr.created_at ?? null,
+        updatedAt: pr.updated_at ?? new Date().toISOString(),
+      }))
+      .sort((a, b) => b.prNumber - a.prNumber);
+
+    return {
+      repositoryId: repo.id,
+      fullName: repo.fullName,
+      page: safePage,
+      hasMore: prs.length === 30,
+      pullRequests: items,
+    };
+  }
+
+  async getRepositoryCommits(
+    userId: string,
+    repositoryId: string,
+    page = 1,
+    branch?: string | null,
+  ) {
+    const repo = await this.getRepositoryOrThrow(repositoryId);
+    const safePage = Math.max(1, Math.floor(page || 1));
+    const targetBranch = branch?.trim() || repo.defaultBranch;
+    const url = githubEndpoints.commits(repo.owner, repo.repo, {
+      sha: targetBranch,
+      perPage: 25,
+      page: safePage,
+    });
+    const attempt = await this.fetchWithTokenFallback(userId, url);
+    if (!attempt.response.ok) {
+      const msg = await this.buildGitHubErrorMessage(
+        attempt.response,
+        `loading commits for ${repo.fullName}`,
+        repo.owner,
+        Boolean(attempt.tokenUsed),
+      );
+      throw new BadRequestException(msg);
+    }
+
+    const rawCommits = (await attempt.response.json()) as Array<{
+      sha: string;
+      html_url: string;
+      commit?: {
+        message?: string;
+        author?: { name?: string; email?: string; date?: string };
+      };
+      author?: { login?: string } | null;
+    }>;
+
+    const commits = rawCommits.map((c) => ({
+      id: `${repo.id}-${c.sha}`,
+      sha: c.sha,
+      message: (c.commit?.message ?? '').slice(0, 1000),
+      author: c.author?.login ?? c.commit?.author?.name ?? null,
+      branch: targetBranch,
+      htmlUrl: c.html_url,
+      committedAt: c.commit?.author?.date ?? null,
+    }));
+
+    return {
+      repositoryId: repo.id,
+      fullName: repo.fullName,
+      branch: targetBranch,
+      page: safePage,
+      hasMore: rawCommits.length === 25,
+      commits,
+    };
+  }
+
+  async getRepositoryGitHubReleases(
+    userId: string,
+    repositoryId: string,
+    page = 1,
+  ) {
+    const repo = await this.getRepositoryOrThrow(repositoryId);
+    const safePage = Math.max(1, Math.floor(page || 1));
+    const url = githubEndpoints.releases(repo.owner, repo.repo, {
+      perPage: 20,
+      page: safePage,
+    });
+    const attempt = await this.fetchWithTokenFallback(userId, url);
+    if (!attempt.response.ok) {
+      const msg = await this.buildGitHubErrorMessage(
+        attempt.response,
+        `loading GitHub releases for ${repo.fullName}`,
+        repo.owner,
+        Boolean(attempt.tokenUsed),
+      );
+      throw new BadRequestException(msg);
+    }
+
+    const raw = (await attempt.response.json()) as Array<{
+      id: number;
+      tag_name: string;
+      name?: string | null;
+      body?: string | null;
+      draft: boolean;
+      prerelease: boolean;
+      html_url: string;
+      published_at?: string | null;
+      created_at: string;
+      target_commitish?: string | null;
+      author?: { login?: string } | null;
+    }>;
+
+    const releases = raw
+      .map((rel) => ({
+        id: rel.id,
+        tagName: rel.tag_name,
+        name: rel.name?.trim() || rel.tag_name,
+        body: rel.body ?? '',
+        draft: Boolean(rel.draft),
+        prerelease: Boolean(rel.prerelease),
+        htmlUrl: rel.html_url,
+        publishedAt: rel.published_at ?? rel.created_at,
+        createdAt: rel.created_at,
+        targetCommitish: rel.target_commitish ?? repo.defaultBranch,
+        author: rel.author?.login ?? 'GitHub',
+      }))
+      .sort(
+        (a, b) =>
+          new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime(),
+      );
+
+    return {
+      repositoryId: repo.id,
+      fullName: repo.fullName,
+      page: safePage,
+      hasMore: raw.length === 20,
+      releases,
     };
   }
 
@@ -1988,7 +2534,7 @@ export class GithubService {
 
     const { response } = await this.fetchWithTokenFallback(
       userId,
-      `https://api.github.com/repos/${owner}/${repo}/branches/${encodeURIComponent(branch)}`,
+      githubEndpoints.branch(owner, repo, branch),
     );
     if (!response.ok) return null;
     const json = (await response.json()) as {
@@ -2034,7 +2580,6 @@ export class GithubService {
     if (!owner || !repo) {
       return { commits: [], pullRequests: [] };
     }
-    const base = `https://api.github.com/repos/${owner}/${repo}`;
 
     let commits: Array<{ sha: string; message: string; author: string; url: string }> = (
       params.inlineCommits ?? []
@@ -2054,7 +2599,7 @@ export class GithubService {
     ) {
       const cmpRes = await this.fetchWithTokenFallback(
         params.userId,
-        `${base}/compare/${encodeURIComponent(params.beforeSha)}...${encodeURIComponent(params.afterSha)}`,
+        githubEndpoints.compare(owner, repo, params.beforeSha, params.afterSha),
       );
       if (cmpRes.response.ok) {
         const cmpJson = (await cmpRes.response.json()) as {
@@ -2089,7 +2634,7 @@ export class GithubService {
       if (!c.sha || c.sha.length < 7) continue;
       const assocRes = await this.fetchWithTokenFallback(
         params.userId,
-        `${base}/commits/${encodeURIComponent(c.sha)}/pulls`,
+        githubEndpoints.commitPulls(owner, repo, c.sha),
       );
       if (assocRes.response.ok) {
         const list = (await assocRes.response.json()) as Array<{ number?: number }>;
@@ -2113,8 +2658,11 @@ export class GithubService {
 
     for (const prNum of Array.from(prNumbers).slice(0, 10)) {
       const [prRes, prCommitsRes] = await Promise.all([
-        this.fetchWithTokenFallback(params.userId, `${base}/pulls/${prNum}`),
-        this.fetchWithTokenFallback(params.userId, `${base}/pulls/${prNum}/commits?per_page=30`),
+        this.fetchWithTokenFallback(params.userId, githubEndpoints.pull(owner, repo, prNum)),
+        this.fetchWithTokenFallback(
+          params.userId,
+          githubEndpoints.pullCommits(owner, repo, prNum, 30),
+        ),
       ]);
       if (!prRes.response.ok) continue;
       const prJson = (await prRes.response.json()) as {
@@ -2164,8 +2712,11 @@ export class GithubService {
     const [owner, repo] = params.fullName.split('/');
     if (!owner || !repo) return { ok: false, error: 'Invalid repository' };
 
-    const base = `https://api.github.com/repos/${owner}/${repo}/hooks`;
-    const listRes = await this.fetchWithTokenFallback(params.userId, `${base}?per_page=30`);
+    const hooksBase = githubEndpoints.hooks(owner, repo);
+    const listRes = await this.fetchWithTokenFallback(
+      params.userId,
+      githubEndpoints.hooks(owner, repo, 30),
+    );
     if (listRes.response.ok) {
       const hooks = (await listRes.response.json()) as Array<{
         id: number;
@@ -2177,7 +2728,7 @@ export class GithubService {
       }
     }
 
-    const createRes = await this.fetchWithTokenFallback(params.userId, base, {
+    const createRes = await this.fetchWithTokenFallback(params.userId, hooksBase, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -2222,7 +2773,7 @@ export class GithubService {
     if (!owner || !repo) return;
     await this.fetchWithTokenFallback(
       params.userId,
-      `https://api.github.com/repos/${owner}/${repo}/hooks/${params.webhookId}`,
+      githubEndpoints.hook(owner, repo, params.webhookId),
       { method: 'DELETE' },
     );
   }
@@ -2255,7 +2806,7 @@ export class GithubService {
 
     const repo = await this.prisma.repositoryConnection.findUnique({
       where: { fullName },
-      include: { project: { select: { ownerId: true } } },
+      include: { project: { select: { id: true, name: true, ownerId: true } } },
     });
     if (!repo) {
       return { ignored: true, reason: `Repository ${fullName} not connected` };
@@ -2268,15 +2819,29 @@ export class GithubService {
       }
       const ref = typeof params.payload.ref === 'string' ? params.payload.ref : '';
       const branch = ref.replace(/^refs\/heads\//, '');
-      if (branch && branch !== repo.defaultBranch) {
-        return { ignored: true, reason: `Push to non-default branch ${branch} ignored for index` };
-      }
       const beforeSha = typeof params.payload.before === 'string' ? params.payload.before : null;
       const afterSha = typeof params.payload.after === 'string' ? params.payload.after : null;
+      if (branch && branch !== repo.defaultBranch) {
+        const branchResult = await repoIntelligence.syncBranchDiscoveredTests({
+          repositoryId: repo.id,
+          userId: repo.project.ownerId,
+          branch,
+          afterSha,
+        });
+        return {
+          processed: true,
+          event: 'push',
+          branch,
+          branchTestDiscoveryOnly: true,
+          ...branchResult,
+        };
+      }
       const result = await repoIntelligence.indexRepository({
         repositoryId: repo.id,
         userId: repo.project.ownerId,
         mode: 'incremental',
+        deep: false,
+        branch: branch || repo.defaultBranch,
         beforeSha,
         afterSha,
       });
@@ -2296,11 +2861,19 @@ export class GithubService {
         repositoryId: repo.id,
         userId: repo.project.ownerId,
         mode: 'incremental',
+        deep: false,
       });
 
       if (params.event === 'pull_request') {
         const prObj = params.payload.pull_request as
-          | { number?: number; merged?: boolean }
+          | {
+              number?: number;
+              merged?: boolean;
+              title?: string;
+              body?: string | null;
+              base?: { ref?: string };
+              user?: { login?: string };
+            }
           | undefined;
         if (typeof prObj?.number === 'number') {
           const repoWorkspace = this.getRepoWorkspace();
@@ -2318,7 +2891,117 @@ export class GithubService {
               },
               data: { syncStatus: 'SYNCED', prUpdatedAt: new Date() },
             });
+            const targetBranch = prObj.base?.ref ?? repo.defaultBranch;
+            await this.schedulerService
+              ?.triggerAutomationEvent(
+                {
+                  eventType: 'PR_MERGED',
+                  projectId: repo.project.id,
+                  context: {
+                    ProjectName: repo.project.name,
+                    Repository: repo.fullName,
+                    repositoryId: repo.id,
+                    branch: targetBranch,
+                    Branch: targetBranch,
+                    prNumber: String(prObj.number),
+                    prTitle: prObj.title ?? `PR #${prObj.number}`,
+                    Author: prObj.user?.login ?? 'GitHub',
+                    summary: (prObj.body ?? prObj.title ?? '').slice(0, 400),
+                    status: 'succeeded',
+                  },
+                },
+                repo.project.ownerId ?? undefined,
+              )
+              .catch(() => undefined);
           }
+        }
+      }
+
+      if (params.event === 'workflow_run') {
+        const action = typeof params.payload.action === 'string' ? params.payload.action : '';
+        const wfObj = params.payload.workflow_run as
+          | {
+              name?: string;
+              conclusion?: string | null;
+              head_branch?: string | null;
+              html_url?: string;
+            }
+          | undefined;
+        if (action === 'completed' && wfObj) {
+          const conclusion = (wfObj.conclusion ?? '').toLowerCase();
+          const succeeded = conclusion === 'success';
+          const branch = wfObj.head_branch ?? repo.defaultBranch;
+          const wfName = wfObj.name ?? 'CI Workflow';
+          const isQaWorkflow = /\b(test|qa|e2e|playwright|vitest|jest|pytest)\b/i.test(wfName);
+
+          await this.schedulerService
+            ?.triggerAutomationEvent(
+              {
+                eventType: succeeded ? 'DEPLOYMENT_SUCCEEDED' : 'DEPLOYMENT_FAILED',
+                projectId: repo.project.id,
+                context: {
+                  ProjectName: repo.project.name,
+                  Repository: repo.fullName,
+                  repositoryId: repo.id,
+                  branch,
+                  Branch: branch,
+                  environment: branch === 'main' || branch === 'master' ? 'production' : branch,
+                  status: succeeded ? 'succeeded' : 'failed',
+                  summary: `${wfName} finished with status "${conclusion || 'completed'}" (${wfObj.html_url ?? ''})`,
+                },
+              },
+              repo.project.ownerId ?? undefined,
+            )
+            .catch(() => undefined);
+
+          if (isQaWorkflow) {
+            await this.schedulerService
+              ?.triggerAutomationEvent(
+                {
+                  eventType: 'QA_COMPLETED',
+                  projectId: repo.project.id,
+                  context: {
+                    ProjectName: repo.project.name,
+                    Repository: repo.fullName,
+                    repositoryId: repo.id,
+                    branch,
+                    Branch: branch,
+                    status: succeeded ? 'passed' : 'failed',
+                    summary: `${wfName} test workflow ${succeeded ? 'passed' : 'failed'} on ${branch}`,
+                  },
+                },
+                repo.project.ownerId ?? undefined,
+              )
+              .catch(() => undefined);
+          }
+        }
+      }
+
+      if (params.event === 'release') {
+        const action = typeof params.payload.action === 'string' ? params.payload.action : '';
+        const relObj = params.payload.release as
+          | { tag_name?: string; name?: string; body?: string; target_commitish?: string }
+          | undefined;
+        if (action === 'published' && relObj) {
+          await this.schedulerService
+            ?.triggerAutomationEvent(
+              {
+                eventType: 'RELEASE_CREATED',
+                projectId: repo.project.id,
+                context: {
+                  ProjectName: repo.project.name,
+                  Repository: repo.fullName,
+                  repositoryId: repo.id,
+                  branch: relObj.target_commitish ?? repo.defaultBranch,
+                  Branch: relObj.target_commitish ?? repo.defaultBranch,
+                  Version: relObj.tag_name ?? relObj.name ?? 'release',
+                  summary: (relObj.body ?? relObj.name ?? '').slice(0, 400),
+                  status: 'succeeded',
+                },
+              },
+              repo.project.ownerId ?? undefined,
+            )
+            .catch(() => undefined);
         }
       }
 

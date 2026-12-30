@@ -13,6 +13,8 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import { RequirePermission } from '../../common/decorators/permissions.decorator.js';
 import type { RequestUser } from '../../common/interfaces/request-user.interface.js';
 import {
+  type AnalyzeProjectBriefDto,
+  analyzeProjectBriefSchema,
   type GenerateMomDto,
   generateMomSchema,
   type GenerateTicketsDto,
@@ -73,6 +75,15 @@ export class AiController {
   @HttpCode(200)
   generateMom(@Body({ schema: generateMomSchema }) body: GenerateMomDto) {
     return this.aiService.generateMomFromTranscript(body);
+  }
+
+  @RequirePermission('integration:write')
+  @Post('analyze-project-brief')
+  @HttpCode(200)
+  analyzeProjectBrief(
+    @Body({ schema: analyzeProjectBriefSchema }) body: AnalyzeProjectBriefDto,
+  ) {
+    return this.aiService.analyzeProjectBrief(body);
   }
 
   @RequirePermission('integration:write')

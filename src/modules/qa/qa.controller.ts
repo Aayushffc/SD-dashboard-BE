@@ -1,11 +1,9 @@
 import {
   Body,
   Controller,
-  Delete,
   Get,
   HttpCode,
   Param,
-  Patch,
   Post,
   Query,
 } from '@nestjs/common';
@@ -15,28 +13,10 @@ import type { RequestUser } from '../../common/interfaces/request-user.interface
 import {
   type AiGenerateQaPlanDto,
   aiGenerateQaPlanSchema,
-  type CreateManualRunDto,
-  createManualRunSchema,
-  type CreateQaDefectDto,
-  createQaDefectSchema,
-  type CreateQaSuiteDto,
-  createQaSuiteSchema,
-  type CreateQaTestCaseDto,
-  createQaTestCaseSchema,
-  type PushDefectDto,
-  pushDefectSchema,
-  type QaSignOffDto,
-  qaSignOffSchema,
+  type CreateIssueFromResultDto,
+  createIssueFromResultSchema,
   type TriggerCiTestRunDto,
   triggerCiTestRunSchema,
-  type UpdateQaDefectDto,
-  updateQaDefectSchema,
-  type UpdateQaSuiteDto,
-  updateQaSuiteSchema,
-  type UpdateQaTestCaseDto,
-  updateQaTestCaseSchema,
-  type UpdateTestProfileDto,
-  updateTestProfileSchema,
 } from './dto/qa.dto.js';
 import { QaService } from './qa.service.js';
 
@@ -52,80 +32,33 @@ export class QaController {
     });
   }
 
-  @RequirePermission('qa:write')
-  @Patch('profiles/:repositoryId')
-  updateTestProfile(
-    @Param('repositoryId') repositoryId: string,
-    @Body({ schema: updateTestProfileSchema }) body: UpdateTestProfileDto,
+  @RequirePermission('workspace:read')
+  @Get('discovered-tests')
+  listDiscoveredTests(
+    @Query('projectId') projectId?: string,
+    @Query('repositoryId') repositoryId?: string,
+    @Query('branch') branch?: string,
+    @Query('category') category?: string,
+    @Query('framework') framework?: string,
+    @Query('search') search?: string,
   ) {
-    return this.qaService.updateTestProfile(repositoryId, body);
-  }
-
-  @RequirePermission('qa:write')
-  @Post('suites')
-  createSuite(
-    @CurrentUser() user: RequestUser,
-    @Body({ schema: createQaSuiteSchema }) body: CreateQaSuiteDto,
-  ) {
-    return this.qaService.createSuite(user.id, body);
-  }
-
-  @RequirePermission('qa:write')
-  @Patch('suites/:id')
-  updateSuite(
-    @Param('id') id: string,
-    @Body({ schema: updateQaSuiteSchema }) body: UpdateQaSuiteDto,
-  ) {
-    return this.qaService.updateSuite(id, body);
-  }
-
-  @RequirePermission('qa:approve')
-  @Delete('suites/:id')
-  deleteSuite(@Param('id') id: string) {
-    return this.qaService.deleteSuite(id);
-  }
-
-  @RequirePermission('qa:write')
-  @Post('cases')
-  createTestCase(
-    @CurrentUser() user: RequestUser,
-    @Body({ schema: createQaTestCaseSchema }) body: CreateQaTestCaseDto,
-  ) {
-    return this.qaService.createTestCase(user.id, body);
-  }
-
-  @RequirePermission('qa:write')
-  @Patch('cases/:id')
-  updateTestCase(
-    @Param('id') id: string,
-    @Body({ schema: updateQaTestCaseSchema }) body: UpdateQaTestCaseDto,
-  ) {
-    return this.qaService.updateTestCase(id, body);
-  }
-
-  @RequirePermission('qa:approve')
-  @Delete('cases/:id')
-  deleteTestCase(@Param('id') id: string) {
-    return this.qaService.deleteTestCase(id);
+    return this.qaService.listDiscoveredTests({
+      projectId: projectId || undefined,
+      repositoryId: repositoryId || undefined,
+      branch: branch || undefined,
+      category: category || undefined,
+      framework: framework || undefined,
+      search: search || undefined,
+    });
   }
 
   @RequirePermission('qa:write')
   @Post('ai-plan')
   @HttpCode(200)
   generateAiTestPlan(
-    @CurrentUser() user: RequestUser,
     @Body({ schema: aiGenerateQaPlanSchema }) body: AiGenerateQaPlanDto,
   ) {
-    return this.qaService.generateAiTestPlan(user.id, body);
-  }
-
-  @RequirePermission('qa:write')
-  @Post('runs/manual')
-  recordManualRun(
-    @CurrentUser() user: RequestUser,
-    @Body({ schema: createManualRunSchema }) body: CreateManualRunDto,
-  ) {
-    return this.qaService.recordManualRun(user.id, body);
+    return this.qaService.generateAiTestPlan(body);
   }
 
   @RequirePermission('qa:write')
@@ -148,40 +81,66 @@ export class QaController {
   }
 
   @RequirePermission('qa:write')
-  @Post('defects')
-  createDefect(
-    @CurrentUser() user: RequestUser,
-    @Body({ schema: createQaDefectSchema }) body: CreateQaDefectDto,
-  ) {
-    return this.qaService.createDefect(user.id, body);
-  }
-
-  @RequirePermission('qa:write')
-  @Patch('defects/:id')
-  updateDefect(
-    @Param('id') id: string,
-    @Body({ schema: updateQaDefectSchema }) body: UpdateQaDefectDto,
-  ) {
-    return this.qaService.updateDefect(id, body);
-  }
-
-  @RequirePermission('qa:write')
-  @Post('defects/:id/push')
+  @Post('repositories/:repositoryId/ci-runs/sync')
   @HttpCode(200)
-  pushDefectToTracker(
+  syncRepoCiRuns(
     @CurrentUser() user: RequestUser,
-    @Param('id') id: string,
-    @Body({ schema: pushDefectSchema }) body: PushDefectDto,
+    @Param('repositoryId') repositoryId: string,
   ) {
-    return this.qaService.pushDefectToTracker(user.id, id, body);
+    return this.qaService.syncRepoCiRuns(user.id, repositoryId);
   }
 
-  @RequirePermission('qa:approve')
-  @Patch('releases/:releaseId/sign-off')
-  updateReleaseQaSignOff(
-    @Param('releaseId') releaseId: string,
-    @Body({ schema: qaSignOffSchema }) body: QaSignOffDto,
+  @RequirePermission('qa:write')
+  @Post('repositories/:repositoryId/detect-tests')
+  @HttpCode(200)
+  detectRepositoryTests(
+    @CurrentUser() user: RequestUser,
+    @Param('repositoryId') repositoryId: string,
   ) {
-    return this.qaService.updateReleaseQaSignOff(releaseId, body);
+    return this.qaService.detectRepositoryTests(user.id, repositoryId);
+  }
+
+  @RequirePermission('workspace:read')
+  @Get('repositories/:repositoryId/ci-runs/:githubRunId/results')
+  getGithubRunResults(
+    @CurrentUser() user: RequestUser,
+    @Param('repositoryId') repositoryId: string,
+    @Param('githubRunId') githubRunId: string,
+  ) {
+    return this.qaService.getGithubWorkflowRunResults(
+      user.id,
+      repositoryId,
+      githubRunId,
+    );
+  }
+
+  @RequirePermission('qa:write')
+  @Post('repositories/:repositoryId/ci-runs/:githubRunId/ingest')
+  @HttpCode(200)
+  ingestGithubRunResults(
+    @CurrentUser() user: RequestUser,
+    @Param('repositoryId') repositoryId: string,
+    @Param('githubRunId') githubRunId: string,
+  ) {
+    return this.qaService.ingestGithubWorkflowRun(
+      user.id,
+      repositoryId,
+      githubRunId,
+    );
+  }
+
+  @RequirePermission('qa:write')
+  @Post('results/:resultId/create-issue')
+  @HttpCode(200)
+  createIssueFromResult(
+    @CurrentUser() user: RequestUser,
+    @Param('resultId') resultId: string,
+    @Body({ schema: createIssueFromResultSchema }) body: CreateIssueFromResultDto,
+  ) {
+    return this.qaService.createTrackerIssueFromResult(
+      user.id,
+      resultId,
+      body,
+    );
   }
 }

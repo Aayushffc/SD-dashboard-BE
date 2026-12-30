@@ -1,19 +1,28 @@
-import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import mammoth from 'mammoth';
 import { extractText as extractPdfText } from 'unpdf';
+import {
+  getGroqConfig,
+  requestGroqChatCompletion,
+} from '../../common/ai/groq-client.js';
+import {
+  fetchGitHubWithTokenList,
+  githubEndpoints,
+} from '../../common/github/github-client.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { RepoIntelligenceService } from '../github/repo-intelligence.service.js';
 import type {
+  AnalyzeProjectBriefDto,
   GenerateMomDto,
   GenerateTicketsDto,
   LinkAiContextDto,
 } from './dto/ai.dto.js';
-
-const GITHUB_HEADERS: Record<string, string> = {
-  Accept: 'application/vnd.github+json',
-  'User-Agent': 'Engineering-Operations-Hub',
-};
 
 export type TicketLayer = 'FE' | 'BE' | 'QA' | 'General';
 
@@ -40,19 +49,25 @@ function normalizeTicketLayer(
   tags: string,
   relevantFiles: string[],
 ): TicketLayer {
-  const upper = typeof rawLayer === 'string' ? rawLayer.trim().toUpperCase() : '';
+  const upper =
+    typeof rawLayer === 'string' ? rawLayer.trim().toUpperCase() : '';
   if (upper === 'FE' || upper === 'FRONTEND') return 'FE';
   if (upper === 'BE' || upper === 'BACKEND') return 'BE';
   if (upper === 'QA' || upper === 'TESTING') return 'QA';
   if (upper === 'GENERAL') return 'General';
 
   const typeLower = workItemType.toLowerCase();
-  if (typeLower.includes('feature') || typeLower.includes('story') || typeLower.includes('epic')) {
+  if (
+    typeLower.includes('feature') ||
+    typeLower.includes('story') ||
+    typeLower.includes('epic')
+  ) {
     return 'General';
   }
 
   const hay = `${title} ${tags} ${relevantFiles.join(' ')}`.toLowerCase();
-  if (/\b(qa|e2e|regression|playwright|vitest|test case)\b|\[qa\]/.test(hay)) return 'QA';
+  if (/\b(qa|e2e|regression|playwright|vitest|test case)\b|\[qa\]/.test(hay))
+    return 'QA';
   if (
     /\b(be|backend|api|prisma|schema|controller|service|dto|migration|webhook|endpoint|sql|nest)\b|\[be\]|sd-dashboard-be/.test(
       hay,
@@ -194,7 +209,10 @@ function cleanSubtitleTranscript(raw: string): string {
   return raw
     .replace(/^WEBVTT.*$/gim, '')
     .replace(/^\d+\s*$/gm, '')
-    .replace(/^\d{2}:\d{2}(?::\d{2})?[.,]\d{3}\s*-->\s*\d{2}:\d{2}(?::\d{2})?[.,]\d{3}.*$/gm, '')
+    .replace(
+      /^\d{2}:\d{2}(?::\d{2})?[.,]\d{3}\s*-->\s*\d{2}:\d{2}(?::\d{2})?[.,]\d{3}.*$/gm,
+      '',
+    )
     .replace(/<\/?v\s*([^>]*)>/gi, (_, speaker: string) =>
       speaker.trim() ? `${speaker.trim()}: ` : '',
     )
@@ -221,56 +239,72 @@ export class AiService {
   ) {}
 
   async getWorkspace() {
-    const groqKey = this.configService.get<string>('integrations.groqApiKey')?.trim();
+    const groqKey = this.configService
+      .get<string>('integrations.groqApiKey')
+      ?.trim();
     const groqModel =
       this.configService.get<string>('integrations.groqModel')?.trim() ||
       'openai/gpt-oss-120b';
 
-    const [projects, repositories, azureConnections, docsCount, workItemsCount] =
-      await Promise.all([
-        this.prisma.project.findMany({
-          orderBy: { name: 'asc' },
-          include: {
-            repositories: {
-              select: { id: true, fullName: true, defaultBranch: true, isPrivate: true },
-            },
-            azureConnection: {
-              select: {
-                id: true,
-                organization: true,
-                azureProject: true,
-                workItemCount: true,
-              },
-            },
-            _count: {
-              select: { repositories: true, azureWorkItems: true, documents: true },
+    const [
+      projects,
+      repositories,
+      azureConnections,
+      docsCount,
+      workItemsCount,
+    ] = await Promise.all([
+      this.prisma.project.findMany({
+        orderBy: { name: 'asc' },
+        include: {
+          repositories: {
+            select: {
+              id: true,
+              fullName: true,
+              defaultBranch: true,
+              isPrivate: true,
             },
           },
-        }),
-        this.prisma.repositoryConnection.findMany({
-          orderBy: { fullName: 'asc' },
-          select: {
-            id: true,
-            fullName: true,
-            defaultBranch: true,
-            isPrivate: true,
-            projectId: true,
-            description: true,
+          azureConnection: {
+            select: {
+              id: true,
+              organization: true,
+              azureProject: true,
+              workItemCount: true,
+            },
           },
-        }),
-        this.prisma.azureDevOpsConnection.findMany({
-          orderBy: { azureProject: 'asc' },
-          select: {
-            id: true,
-            organization: true,
-            azureProject: true,
-            projectId: true,
-            workItemCount: true,
+          _count: {
+            select: {
+              repositories: true,
+              azureWorkItems: true,
+              documents: true,
+            },
           },
-        }),
-        this.prisma.document.count(),
-        this.prisma.azureWorkItem.count(),
-      ]);
+        },
+      }),
+      this.prisma.repositoryConnection.findMany({
+        orderBy: { fullName: 'asc' },
+        select: {
+          id: true,
+          fullName: true,
+          defaultBranch: true,
+          isPrivate: true,
+          projectId: true,
+          description: true,
+        },
+      }),
+      this.prisma.azureDevOpsConnection.findMany({
+        orderBy: { azureProject: 'asc' },
+        select: {
+          id: true,
+          organization: true,
+          azureProject: true,
+          projectId: true,
+          workItemCount: true,
+        },
+      }),
+      this.prisma.document.count(),
+      this.prisma.azureWorkItem.count(),
+    ]);
 
     return {
       aiConfigured: Boolean(groqKey),
@@ -374,28 +408,6 @@ export class AiService {
     return tokens;
   }
 
-  private async fetchGitHubWithTokens(url: string, tokens: string[], raw = false) {
-    const headers: Record<string, string> = {
-      ...GITHUB_HEADERS,
-      ...(raw ? { Accept: 'application/vnd.github.raw+json' } : {}),
-    };
-
-    if (tokens.length === 0) {
-      return fetch(url, { headers });
-    }
-
-    let lastRes: Response | null = null;
-    for (const token of tokens) {
-      const res = await fetch(url, {
-        headers: { ...headers, Authorization: `Bearer ${token}` },
-      });
-      lastRes = res;
-      if (res.ok) return res;
-      if (res.status !== 401 && res.status !== 403 && res.status !== 404) return res;
-    }
-    return lastRes as Response;
-  }
-
   private async gatherCodeContext(
     userId: string,
     repositoryId: string,
@@ -422,8 +434,8 @@ export class AiService {
     }
 
     const tokens = await this.getGitHubTokens(userId);
-    const treeRes = await this.fetchGitHubWithTokens(
-      `https://api.github.com/repos/${repo.owner}/${repo.repo}/git/trees/${encodeURIComponent(repo.defaultBranch)}?recursive=1`,
+    const { response: treeRes } = await fetchGitHubWithTokenList(
+      githubEndpoints.tree(repo.owner, repo.repo, repo.defaultBranch, true),
       tokens,
     );
 
@@ -441,14 +453,10 @@ export class AiService {
     const codeSnippets = (
       await Promise.all(
         keyFiles.map(async (filePath) => {
-          const encoded = filePath
-            .split('/')
-            .map((s) => encodeURIComponent(s))
-            .join('/');
-          const res = await this.fetchGitHubWithTokens(
-            `https://api.github.com/repos/${repo.owner}/${repo.repo}/contents/${encoded}`,
+          const { response: res } = await fetchGitHubWithTokenList(
+            githubEndpoints.contents(repo.owner, repo.repo, filePath),
             tokens,
-            true,
+            { raw: true },
           );
           if (!res.ok) return null;
           const text = await res.text();
@@ -460,7 +468,8 @@ export class AiService {
       )
     ).filter((s): s is { path: string; content: string } => s !== null);
 
-    const ignored = /(node_modules\/|\.git\/|dist\/|build\/|\.next\/|package-lock\.json)/i;
+    const ignored =
+      /(node_modules\/|\.git\/|dist\/|build\/|\.next\/|package-lock\.json)/i;
     const treePaths = allPaths.filter((p) => !ignored.test(p)).slice(0, 160);
 
     return {
@@ -468,13 +477,19 @@ export class AiService {
       treePaths,
       codeSnippets,
       readme: repo.readmeContent ? repo.readmeContent.slice(0, 4000) : null,
-      recentPrs: repo.pullRequests.map((p) => `#${p.prNumber} [${p.state}] ${p.title}`),
+      recentPrs: repo.pullRequests.map(
+        (p) => `#${p.prNumber} [${p.state}] ${p.title}`,
+      ),
     };
   }
 
-  async extractUploadedFiles(files: Express.Multer.File[]): Promise<{ files: ExtractedAiFile[] }> {
+  async extractUploadedFiles(
+    files: Express.Multer.File[],
+  ): Promise<{ files: ExtractedAiFile[] }> {
     if (!files || files.length === 0) {
-      throw new BadRequestException('Please select at least one file to upload.');
+      throw new BadRequestException(
+        'Please select at least one file to upload.',
+      );
     }
 
     const MAX_CHARS_PER_FILE = 30000;
@@ -492,19 +507,26 @@ export class AiService {
           const parsed = await extractPdfText(new Uint8Array(file.buffer), {
             mergePages: true,
           });
-          rawText = Array.isArray(parsed.text) ? parsed.text.join('\n') : (parsed.text ?? '');
+          rawText = Array.isArray(parsed.text)
+            ? parsed.text.join('\n')
+            : (parsed.text ?? '');
         } catch {
-          throw new BadRequestException(`Failed to extract text from PDF "${name}".`);
+          throw new BadRequestException(
+            `Failed to extract text from PDF "${name}".`,
+          );
         }
       } else if (
         ext === 'docx' ||
-        mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        mime ===
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
       ) {
         try {
           const parsed = await mammoth.extractRawText({ buffer: file.buffer });
           rawText = parsed.value ?? '';
         } catch {
-          throw new BadRequestException(`Failed to extract text from Word file "${name}".`);
+          throw new BadRequestException(
+            `Failed to extract text from Word file "${name}".`,
+          );
         }
       } else if (
         TEXT_EXTENSIONS.has(ext) ||
@@ -531,7 +553,9 @@ export class AiService {
       }
 
       const truncated = cleaned.length > MAX_CHARS_PER_FILE;
-      const extractedText = truncated ? cleaned.slice(0, MAX_CHARS_PER_FILE) : cleaned;
+      const extractedText = truncated
+        ? cleaned.slice(0, MAX_CHARS_PER_FILE)
+        : cleaned;
 
       results.push({
         name,
@@ -547,50 +571,50 @@ export class AiService {
   }
 
   async generateTickets(userId: string, dto: GenerateTicketsDto) {
-    const groqApiKey = this.configService.get<string>('integrations.groqApiKey')?.trim();
-    const groqModel =
-      this.configService.get<string>('integrations.groqModel')?.trim() ||
-      'openai/gpt-oss-120b';
-
-    if (!groqApiKey) {
+    if (!getGroqConfig(this.configService).apiKey) {
       throw new BadRequestException(
         'GROQ_API_KEY is not configured on the backend.',
       );
     }
 
-    const project = dto.projectId
-      ? await this.prisma.project.findUnique({
-          where: { id: dto.projectId },
-          include: {
-            repositories: { orderBy: { lastSyncedAt: 'desc' } },
-            azureConnection: true,
-          },
-        })
-      : null;
+    const project = await this.prisma.project.findUnique({
+      where: { id: dto.projectId },
+      include: {
+        repositories: { orderBy: { lastSyncedAt: 'desc' } },
+        azureConnection: true,
+      },
+    });
+    if (!project) {
+      throw new NotFoundException('Selected Project not found.');
+    }
 
+    const allowedRepoIds = new Set(project.repositories.map((r) => r.id));
     const requestedRepoIds = Array.from(
       new Set([
         ...(dto.repositoryIds ?? []),
         ...(dto.repositoryId ? [dto.repositoryId] : []),
       ]),
-    );
+    ).filter((id) => allowedRepoIds.has(id));
+
     const targetRepoIds =
       requestedRepoIds.length > 0
         ? requestedRepoIds.slice(0, 5)
-        : (project?.repositories.map((r) => r.id).slice(0, 5) ?? []);
+        : project.repositories.map((r) => r.id).slice(0, 5);
 
-    const targetAzureConn = dto.azureConnectionId
-      ? await this.prisma.azureDevOpsConnection.findUnique({
-          where: { id: dto.azureConnectionId },
-        })
-      : project?.azureConnection ?? null;
+    const targetAzureConn =
+      dto.azureConnectionId &&
+      project.azureConnection?.id === dto.azureConnectionId
+        ? project.azureConnection
+        : !dto.azureConnectionId
+          ? project.azureConnection
+          : null;
 
-    const azureProjectId = targetAzureConn?.projectId ?? project?.id ?? null;
+    const azureProjectId = targetAzureConn?.projectId ?? project.id;
 
     const docProjectIds = Array.from(
       new Set(
-        [project?.id, targetAzureConn?.projectId].filter(
-          (id): id is string => Boolean(id),
+        [project?.id, targetAzureConn?.projectId].filter((id): id is string =>
+          Boolean(id),
         ),
       ),
     );
@@ -598,7 +622,9 @@ export class AiService {
     const [codeCtxList, docs, azureItems] = await Promise.all([
       dto.includeCodeContext && targetRepoIds.length > 0
         ? Promise.all(
-            targetRepoIds.map((repoId) => this.gatherCodeContext(userId, repoId)),
+            targetRepoIds.map((repoId) =>
+              this.gatherCodeContext(userId, repoId),
+            ),
           )
         : Promise.resolve([]),
       dto.includeDocsContext && docProjectIds.length > 0
@@ -643,9 +669,14 @@ export class AiService {
       const snippetCap = codeCtxList.length > 1 ? 2000 : 3500;
       contextSections.push(
         `### GITHUB REPOSITORY: ${codeCtx.repoName}\n#### File Tree (${Math.min(codeCtx.treePaths.length, treeCap)} files shown):\n${codeCtx.treePaths.slice(0, treeCap).join('\n')}\n\n#### Key Source & Config Files:\n${codeCtx.codeSnippets
-          .map((s) => `--- ${codeCtx.repoName}/${s.path} ---\n${s.content.slice(0, snippetCap)}`)
+          .map(
+            (s) =>
+              `--- ${codeCtx.repoName}/${s.path} ---\n${s.content.slice(0, snippetCap)}`,
+          )
           .join('\n\n')}${
-          codeCtx.readme ? `\n\n#### README.md:\n${codeCtx.readme.slice(0, 2500)}` : ''
+          codeCtx.readme
+            ? `\n\n#### README.md:\n${codeCtx.readme.slice(0, 2500)}`
+            : ''
         }${
           codeCtx.recentPrs.length > 0
             ? `\n\n#### Recent Pull Requests:\n${codeCtx.recentPrs.join('\n')}`
@@ -668,14 +699,22 @@ export class AiService {
     if (azureItems.length > 0) {
       contextSections.push(
         `### EXISTING AZURE BOARDS WORK ITEMS (${azureItems.length} shown — avoid duplicates):\n${azureItems
-          .map((w) => `#${w.externalId} [${w.workItemType} | ${w.state}] ${w.title}`)
+          .map(
+            (w) =>
+              `#${w.externalId} [${w.workItemType} | ${w.state}] ${w.title}`,
+          )
           .join('\n')}`,
       );
     }
 
-    if (this.repoIntelligence && project?.id && dto.includeCodeContext !== false) {
+    if (
+      this.repoIntelligence &&
+      project?.id &&
+      dto.includeCodeContext !== false
+    ) {
       try {
-        const semanticQuery = dto.requirement.trim() || 'architecture API models tests';
+        const semanticQuery =
+          dto.requirement.trim() || 'architecture API models tests';
         const semanticHits = await this.repoIntelligence.searchProjectContext({
           projectId: project.id,
           query: semanticQuery,
@@ -721,10 +760,11 @@ export class AiService {
       dto.ticketGranularity === 'detailed'
         ? 'Produce a comprehensive 3-tier breakdown: 1 Feature -> 2-3 User Stories -> separate granular BE Tasks, FE Tasks, and QA Tasks (~10-16 work items total).'
         : dto.ticketGranularity === 'high_level'
-        ? 'Produce a concise 3-tier breakdown: 1 Feature -> 1-2 User Stories -> focused BE Task(s) and FE Task(s) (~4-7 work items total).'
-        : 'Produce a balanced 3-tier breakdown: 1 Feature -> 1-2 User Stories -> distinct BE Tasks, FE Tasks, and QA Task(s) (~6-11 work items total).';
+          ? 'Produce a concise 3-tier breakdown: 1 Feature -> 1-2 User Stories -> focused BE Task(s) and FE Task(s) (~4-7 work items total).'
+          : 'Produce a balanced 3-tier breakdown: 1 Feature -> 1-2 User Stories -> distinct BE Tasks, FE Tasks, and QA Task(s) (~6-11 work items total).';
 
-    const defaultAreaPath = targetAzureConn?.azureProject || project?.name || 'Engineering';
+    const defaultAreaPath =
+      targetAzureConn?.azureProject || project?.name || 'Engineering';
 
     const systemPrompt = [
       'You are a Principal Software Architect and Technical Delivery Manager.',
@@ -747,10 +787,13 @@ export class AiService {
       'Warn if the requirement overlaps with existing Azure Boards tickets.',
       'Return ONLY valid JSON matching this exact shape:',
       JSON.stringify({
-        summary: 'Concise technical assessment of how this fits into the codebase',
+        summary:
+          'Concise technical assessment of how this fits into the codebase',
         affectedModules: ['module or folder name'],
         risksAndDependencies: ['key risk or dependency'],
-        duplicateWarnings: ['any overlap with existing Azure work items, or empty array'],
+        duplicateWarnings: [
+          'any overlap with existing Azure work items, or empty array',
+        ],
         tickets: [
           {
             ref: 'T-1',
@@ -788,7 +831,8 @@ export class AiService {
             workItemType: 'Task',
             layer: 'BE',
             title: '[BE] Implement API endpoint and persistence',
-            description: 'Backend implementation details referencing actual modules/schemas',
+            description:
+              'Backend implementation details referencing actual modules/schemas',
             acceptanceCriteria: '- API validates payload and persists to DB',
             priority: 2,
             effort: 2,
@@ -803,8 +847,10 @@ export class AiService {
             workItemType: 'Task',
             layer: 'FE',
             title: '[FE] Build UI workspace and form integration',
-            description: 'Frontend implementation details referencing actual components/actions',
-            acceptanceCriteria: '- UI renders loading, error, and success states cleanly',
+            description:
+              'Frontend implementation details referencing actual components/actions',
+            acceptanceCriteria:
+              '- UI renders loading, error, and success states cleanly',
             priority: 2,
             effort: 2,
             tags: 'FE; frontend; ui',
@@ -827,100 +873,67 @@ export class AiService {
         : '## Project Context\nNo repository or documentation attached; infer clean engineering tasks from the requirement.',
     ].join('\n\n');
 
-    const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${groqApiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: groqModel,
-        temperature: 0.2,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
-    });
-
-    if (!groqRes.ok) {
-      const errText = await groqRes.text().catch(() => '');
-      throw new BadRequestException(
-        `Groq API error (${groqRes.status}): ${errText.slice(0, 300) || 'Failed to generate tickets'}`,
-      );
-    }
-
-    const groqJson = (await groqRes.json()) as {
-      choices?: { message?: { content?: string } }[];
-    };
-    const rawContent = groqJson.choices?.[0]?.message?.content;
-    if (!rawContent) {
-      throw new BadRequestException('Groq returned an empty response.');
-    }
-
-    let parsed: {
+    const { model: groqModel, data: parsed } = await this.callGroqJson<{
       summary?: string;
       affectedModules?: string[];
       risksAndDependencies?: string[];
       duplicateWarnings?: string[];
       tickets?: Partial<GeneratedTicketItem>[];
-    };
-    try {
-      parsed = JSON.parse(stripJsonFences(rawContent)) as typeof parsed;
-    } catch {
-      throw new BadRequestException(
-        'Model output could not be parsed as JSON. Please retry.',
-      );
-    }
+    }>(systemPrompt, userPrompt, 'ticket generation');
 
-    const tickets: GeneratedTicketItem[] = (parsed.tickets ?? []).map((t, idx) => {
-      const workItemType = t.workItemType?.trim() || 'Task';
-      const rawTitle = t.title?.trim() || `Generated Task ${idx + 1}`;
-      const rawTags = t.tags?.trim() || '';
-      const relevantFiles = Array.isArray(t.relevantFiles)
-        ? t.relevantFiles.filter((f): f is string => typeof f === 'string')
-        : [];
-      const layer = normalizeTicketLayer(
-        (t as { layer?: unknown }).layer,
-        workItemType,
-        rawTitle,
-        rawTags,
-        relevantFiles,
-      );
+    const tickets: GeneratedTicketItem[] = (parsed.tickets ?? []).map(
+      (t, idx) => {
+        const workItemType = t.workItemType?.trim() || 'Task';
+        const rawTitle = t.title?.trim() || `Generated Task ${idx + 1}`;
+        const rawTags = t.tags?.trim() || '';
+        const relevantFiles = Array.isArray(t.relevantFiles)
+          ? t.relevantFiles.filter((f): f is string => typeof f === 'string')
+          : [];
+        const layer = normalizeTicketLayer(
+          (t as { layer?: unknown }).layer,
+          workItemType,
+          rawTitle,
+          rawTags,
+          relevantFiles,
+        );
 
-      let title = rawTitle;
-      if (
-        workItemType.toLowerCase() === 'task' &&
-        (layer === 'BE' || layer === 'FE' || layer === 'QA') &&
-        !/^\[(BE|FE|QA)\]/i.test(title)
-      ) {
-        title = `[${layer}] ${title}`;
-      }
+        let title = rawTitle;
+        if (
+          workItemType.toLowerCase() === 'task' &&
+          (layer === 'BE' || layer === 'FE' || layer === 'QA') &&
+          !/^\[(BE|FE|QA)\]/i.test(title)
+        ) {
+          title = `[${layer}] ${title}`;
+        }
 
-      return {
-        ref: t.ref?.trim() || `T-${idx + 1}`,
-        parentRef: t.parentRef?.trim() || '',
-        workItemType,
-        layer,
-        title,
-        description: t.description?.trim() || '',
-        acceptanceCriteria: t.acceptanceCriteria?.trim() || '',
-        priority:
-          typeof t.priority === 'number' && t.priority >= 1 && t.priority <= 4
-            ? Math.round(t.priority)
-            : 2,
-        effort: typeof t.effort === 'number' && t.effort > 0 ? t.effort : null,
-        tags: rawTags,
-        areaPath: t.areaPath?.trim() || defaultAreaPath,
-        iterationPath: t.iterationPath?.trim() || defaultAreaPath,
-        relevantFiles,
-      };
-    });
+        return {
+          ref: t.ref?.trim() || `T-${idx + 1}`,
+          parentRef: t.parentRef?.trim() || '',
+          workItemType,
+          layer,
+          title,
+          description: t.description?.trim() || '',
+          acceptanceCriteria: t.acceptanceCriteria?.trim() || '',
+          priority:
+            typeof t.priority === 'number' && t.priority >= 1 && t.priority <= 4
+              ? Math.round(t.priority)
+              : 2,
+          effort:
+            typeof t.effort === 'number' && t.effort > 0 ? t.effort : null,
+          tags: rawTags,
+          areaPath: t.areaPath?.trim() || defaultAreaPath,
+          iterationPath: t.iterationPath?.trim() || defaultAreaPath,
+          relevantFiles,
+        };
+      },
+    );
 
     const csvContent = buildAzureCsv(tickets);
     const repoNames = codeCtxList.map((c) => c.repoName);
-    const totalTreeCount = codeCtxList.reduce((sum, c) => sum + c.treePaths.length, 0);
+    const totalTreeCount = codeCtxList.reduce(
+      (sum, c) => sum + c.treePaths.length,
+      0,
+    );
     const totalSnippetsCount = codeCtxList.reduce(
       (sum, c) => sum + c.codeSnippets.length,
       0,
@@ -963,12 +976,7 @@ export class AiService {
   }
 
   async generateMomFromTranscript(dto: GenerateMomDto) {
-    const groqKey = this.configService.get<string>('integrations.groqApiKey')?.trim();
-    const groqModel =
-      this.configService.get<string>('integrations.groqModel')?.trim() ||
-      'openai/gpt-oss-120b';
-
-    if (!groqKey) {
+    if (!getGroqConfig(this.configService).apiKey) {
       throw new BadRequestException(
         'GROQ_API_KEY is not configured on the backend server.',
       );
@@ -987,7 +995,12 @@ export class AiService {
             azureWorkItems: {
               take: 15,
               orderBy: { updatedAt: 'desc' },
-              select: { externalId: true, title: true, workItemType: true, state: true },
+              select: {
+                externalId: true,
+                title: true,
+                workItemType: true,
+                state: true,
+              },
             },
           },
         })
@@ -1008,7 +1021,10 @@ export class AiService {
             : '',
           project.azureWorkItems.length
             ? `Recent Work Items:\n${project.azureWorkItems
-                .map((w) => `- #${w.externalId} [${w.workItemType}/${w.state}] ${w.title}`)
+                .map(
+                  (w) =>
+                    `- #${w.externalId} [${w.workItemType}/${w.state}] ${w.title}`,
+                )
                 .join('\n')}`
             : '',
         ]
@@ -1066,35 +1082,7 @@ export class AiService {
       combinedTranscript,
     ].join('\n');
 
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${groqKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: groqModel,
-        temperature: 0.2,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
-    });
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new BadRequestException(
-        `Groq API error (${res.status}): ${errText.slice(0, 200)}`,
-      );
-    }
-
-    const json = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const rawContent = json.choices?.[0]?.message?.content ?? '';
-    let parsed: {
+    const { model: groqModel, data: parsed } = await this.callGroqJson<{
       subject?: string;
       meetingTitle?: string;
       attendees?: string[];
@@ -1104,12 +1092,7 @@ export class AiService {
       actionItems?: Array<{ owner?: string; task?: string; dueDate?: string }>;
       risksAndBlockers?: string[];
       markdownBody?: string;
-    };
-    try {
-      parsed = JSON.parse(rawContent);
-    } catch {
-      throw new BadRequestException('AI returned invalid JSON for MOM generation.');
-    }
+    }>(systemPrompt, userPrompt, 'MOM generation');
 
     return {
       model: groqModel,
@@ -1118,7 +1101,8 @@ export class AiService {
       subject:
         parsed.subject?.trim() ||
         `${project ? `${project.name} – ` : ''}${parsed.meetingTitle || dto.meetingTitle || 'Engineering Sync'} – MOM (${dateStr})`,
-      meetingTitle: parsed.meetingTitle?.trim() || dto.meetingTitle || 'Engineering Sync',
+      meetingTitle:
+        parsed.meetingTitle?.trim() || dto.meetingTitle || 'Engineering Sync',
       attendees: parsed.attendees ?? [],
       executiveSummary: parsed.executiveSummary ?? '',
       discussionPoints: parsed.discussionPoints ?? [],
@@ -1130,6 +1114,207 @@ export class AiService {
       })),
       risksAndBlockers: parsed.risksAndBlockers ?? [],
       markdownBody: parsed.markdownBody ?? parsed.executiveSummary ?? '',
+    };
+  }
+
+  private async callGroqJson<T>(
+    systemPrompt: string,
+    userPrompt: string,
+    errorLabel: string,
+  ): Promise<{ model: string; data: T }> {
+    const { apiKey, model } = getGroqConfig(this.configService);
+    if (!apiKey) {
+      throw new BadRequestException(
+        'GROQ_API_KEY is not configured on the backend server.',
+      );
+    }
+
+    const completion = await requestGroqChatCompletion({
+      apiKey,
+      model,
+      temperature: 0.2,
+      jsonMode: true,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+    });
+
+    if (!completion.ok) {
+      throw new BadRequestException(completion.error || `Failed ${errorLabel}`);
+    }
+
+    try {
+      return {
+        model: completion.model,
+        data: JSON.parse(stripJsonFences(completion.content)) as T,
+      };
+    } catch {
+      throw new BadRequestException(
+        `AI returned invalid JSON for ${errorLabel}.`,
+      );
+    }
+  }
+
+  async analyzeProjectBrief(dto: AnalyzeProjectBriefDto) {
+    const project = dto.projectId
+      ? await this.prisma.project.findUnique({
+          where: { id: dto.projectId },
+          include: {
+            repositories: { select: { fullName: true, description: true } },
+            documents: {
+              take: 5,
+              orderBy: { updatedAt: 'desc' },
+              select: { title: true, content: true },
+            },
+          },
+        })
+      : null;
+
+    const projectContextBlock = project
+      ? [
+          `Existing Hub Project: ${project.name} (${project.code})`,
+          project.description ? `Description: ${project.description}` : '',
+          project.techStack ? `Existing Tech Stack: ${project.techStack}` : '',
+          project.repositories.length
+            ? `Repositories: ${project.repositories.map((r) => r.fullName).join(', ')}`
+            : '',
+          project.documents.length
+            ? `Project Docs:\n${project.documents
+                .map((d) => `- ${d.title}: ${d.content.slice(0, 500)}`)
+                .join('\n')}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : 'New / prospective project (no existing Hub project linked).';
+
+    const attachedFiles = dto.attachedFiles ?? [];
+    const perFileBudget =
+      attachedFiles.length > 0
+        ? Math.max(4000, Math.floor(20000 / attachedFiles.length))
+        : 0;
+    const attachedBlock =
+      attachedFiles.length > 0
+        ? attachedFiles
+            .map(
+              (f) =>
+                `--- Attached Spec: ${f.name} ---\n${f.content.slice(0, perFileBudget)}`,
+            )
+            .join('\n\n')
+        : '';
+
+    const combinedBrief = [dto.brief.trim(), attachedBlock]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const systemPrompt = [
+      'You are a Principal Solutions Architect analyzing a client message, Upwork brief, RFP, or project notes.',
+      'Be clear, practical, and well-structured.',
+      'Return ONLY valid JSON with these exact keys:',
+      '{',
+      '  "projectTitle": string,',
+      '  "summary": string,',
+      '  "complexity": "Low" | "Medium" | "High",',
+      '  "providedTechStack": string[],',
+      '  "recommendedTechStack": [{ "category": string, "technology": string, "status": "recommended", "reason": string }],',
+      '  "existingInfra": string[],',
+      '  "openQuestions": string[],',
+      '  "actionPlan": string[],',
+      '  "markdownSummary": string',
+      '}',
+      'Rules for each field:',
+      '- "summary": Write a clear 3-4 sentence executive brief explaining what the client is building, who it serves, key features requested, and the main technical objective.',
+      '- "providedTechStack": ONLY technologies explicitly named by the client or already present in the linked Hub project.',
+      '- "recommendedTechStack": 4 to 6 essential complementary additions only (never duplicate providedTechStack). Keep "reason" concise (under 12 words).',
+      '- "existingInfra": ONLY infrastructure, repos, hosting, databases, auth, or services ALREADY mentioned as existing in the brief or linked project. Return [] if none mentioned.',
+      '- "openQuestions": 3 to 5 concrete clarifying questions to confirm scope with the client.',
+      '- "actionPlan": 5 to 7 concrete, ordered build deliverables & execution steps capturing what our team needs to build and deliver from setup to launch.',
+      '- "markdownSummary": Clean, formatted Markdown brief suitable for sharing.',
+    ].join('\n');
+
+    const userPrompt = [
+      dto.clientContext?.trim()
+        ? `Client / Source: ${dto.clientContext.trim()}`
+        : '',
+      dto.constraints?.trim()
+        ? `Constraints / Goals: ${dto.constraints.trim()}`
+        : '',
+      '=== EXISTING HUB CONTEXT ===',
+      projectContextBlock,
+      '',
+      '=== CLIENT MESSAGE / PROJECT DETAILS ===',
+      combinedBrief,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    type RawBriefResponse = {
+      projectTitle?: string;
+      summary?: string;
+      complexity?: string;
+      providedTechStack?: string[];
+      recommendedTechStack?: Array<{
+        category?: string;
+        technology?: string;
+        status?: string;
+        reason?: string;
+      }>;
+      existingInfra?: string[];
+      openQuestions?: string[];
+      actionPlan?: string[];
+      markdownSummary?: string;
+    };
+
+    const { model, data: parsed } = await this.callGroqJson<RawBriefResponse>(
+      systemPrompt,
+      userPrompt,
+      'project brief analysis',
+    );
+
+    const rawComplexity = parsed.complexity?.trim();
+    const complexity: 'Low' | 'Medium' | 'High' =
+      rawComplexity === 'Low' || rawComplexity === 'High'
+        ? rawComplexity
+        : 'Medium';
+
+    const projectTitle =
+      parsed.projectTitle?.trim() ||
+      project?.name ||
+      'Project Scope & Architecture Brief';
+
+    const providedTechStack = (parsed.providedTechStack ?? []).filter(Boolean);
+    const providedLower = new Set(
+      providedTechStack.map((t) => t.toLowerCase()),
+    );
+
+    return {
+      model,
+      projectId: project?.id ?? null,
+      projectName: project?.name ?? null,
+      projectTitle,
+      complexity,
+      summary: parsed.summary?.trim() || '',
+      providedTechStack,
+      recommendedTechStack: (parsed.recommendedTechStack ?? [])
+        .filter(
+          (item) =>
+            item.technology?.trim() &&
+            !providedLower.has(item.technology.trim().toLowerCase()),
+        )
+        .slice(0, 6)
+        .map((item) => ({
+          category: item.category?.trim() || 'Stack',
+          technology: item.technology?.trim() || '',
+          status: 'recommended' as const,
+          reason: item.reason?.trim() || '',
+        })),
+      existingInfra: (parsed.existingInfra ?? []).filter(Boolean),
+      openQuestions: (parsed.openQuestions ?? []).filter(Boolean),
+      actionPlan: (parsed.actionPlan ?? []).filter(Boolean),
+      markdownSummary:
+        parsed.markdownSummary?.trim() ||
+        `# ${projectTitle}\n\n${parsed.summary?.trim() || ''}`,
     };
   }
 }

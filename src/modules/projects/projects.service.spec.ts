@@ -2,27 +2,49 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ProjectsService } from './projects.service.js';
 import { PrismaService } from '../../database/prisma.service.js';
+import { GithubService } from '../github/github.service.js';
 
 describe('ProjectsService', () => {
   let service: ProjectsService;
 
+  const mockActivityLog = {
+    deleteMany: vi.fn(),
+  };
+
+  const mockProject = {
+    findMany: vi.fn(),
+    findUnique: vi.fn(),
+    create: vi.fn(),
+    update: vi.fn(),
+    delete: vi.fn(),
+  };
+
   const mockPrisma = {
-    project: {
-      findMany: vi.fn(),
-      findUnique: vi.fn(),
-      create: vi.fn(),
-      update: vi.fn(),
-      delete: vi.fn(),
-    },
+    project: mockProject,
+    activityLog: mockActivityLog,
     user: {
       findMany: vi.fn(),
     },
+    $transaction: vi.fn(async (cb: (tx: unknown) => Promise<unknown>) =>
+      cb({
+        project: mockProject,
+        activityLog: mockActivityLog,
+      }),
+    ),
+  };
+
+  const mockGithubService = {
+    removeGitHubWebhook: vi.fn().mockResolvedValue(undefined),
   };
 
   beforeEach(async () => {
     vi.clearAllMocks();
     const module: TestingModule = await Test.createTestingModule({
-      providers: [ProjectsService, { provide: PrismaService, useValue: mockPrisma }],
+      providers: [
+        ProjectsService,
+        { provide: PrismaService, useValue: mockPrisma },
+        { provide: GithubService, useValue: mockGithubService },
+      ],
     }).compile();
 
     service = module.get<ProjectsService>(ProjectsService);
@@ -76,12 +98,27 @@ describe('ProjectsService', () => {
     await expect(service.remove('missing')).rejects.toThrow(NotFoundException);
   });
 
-  it('deletes an existing project', async () => {
-    mockPrisma.project.findUnique.mockResolvedValue({ id: 'p1' });
+  it('deletes an existing project, cleans activity logs, and unregisters GitHub webhooks', async () => {
+    mockPrisma.project.findUnique.mockResolvedValue({
+      id: 'p1',
+      ownerId: 'u1',
+      repositories: [
+        { id: 'r1', fullName: 'org/web', githubWebhookId: '9001' },
+      ],
+    });
+    mockPrisma.activityLog.deleteMany.mockResolvedValue({ count: 2 });
     mockPrisma.project.delete.mockResolvedValue({ id: 'p1' });
 
-    const result = await service.remove('p1');
+    const result = await service.remove('p1', 'u-acting');
 
+    expect(mockGithubService.removeGitHubWebhook).toHaveBeenCalledWith({
+      userId: 'u-acting',
+      fullName: 'org/web',
+      webhookId: '9001',
+    });
+    expect(mockPrisma.activityLog.deleteMany).toHaveBeenCalledWith({
+      where: { entityType: 'PROJECT', entityId: 'p1' },
+    });
     expect(mockPrisma.project.delete).toHaveBeenCalledWith({ where: { id: 'p1' } });
     expect(result).toEqual({ deleted: true });
   });
