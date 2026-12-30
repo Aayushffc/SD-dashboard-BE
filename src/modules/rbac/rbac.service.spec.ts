@@ -58,11 +58,13 @@ describe('RbacService', () => {
   });
 
   describe('permissions', () => {
-    it('should group permissions by module', async () => {
+    it('should group canonical permissions by module and omit obsolete keys', async () => {
       mockPrisma.permission.findMany.mockResolvedValue([
         { id: 'p1', key: 'workspace:read', module: 'workspace' },
         { id: 'p2', key: 'module:write', module: 'projects' },
-        { id: 'p3', key: 'task:write', module: 'tasks' },
+        { id: 'p3', key: 'release:write', module: 'releases' },
+        { id: 'p4', key: 'decision:write', module: 'decisions' },
+        { id: 'p5', key: 'task:write', module: 'tasks' },
       ]);
 
       const result = await service.findPermissions();
@@ -70,7 +72,7 @@ describe('RbacService', () => {
       expect(result.map((group) => group.module)).toEqual([
         'workspace',
         'projects',
-        'tasks',
+        'releases',
       ]);
       expect(result.every((group) => group.permissions.length === 1)).toBe(true);
     });

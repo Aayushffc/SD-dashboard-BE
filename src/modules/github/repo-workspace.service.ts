@@ -66,7 +66,7 @@ export class RepoWorkspaceService {
       }),
       this.prisma.gitHubPullRequest.findMany({
         where: { repositoryId },
-        orderBy: [{ updatedAt: 'desc' }, { prNumber: 'desc' }],
+        orderBy: [{ prNumber: 'desc' }],
         take: 40,
       }),
       this.prisma.gitHubWorkflowRun.findMany({

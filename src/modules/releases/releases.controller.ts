@@ -109,13 +109,31 @@ export class ReleasesController {
     @CurrentUser() user: RequestUser,
     @Query('branch') branch?: string,
     @Query('prNumber') prNumber?: string,
+    @Query('page') page?: string,
   ) {
     const parsedPr = prNumber ? Number(prNumber) : undefined;
+    const parsedPage = page ? Number(page) : 1;
     return this.releasesService.getLatestMergedPr(
       user.id,
       repoId,
       branch,
       parsedPr && Number.isFinite(parsedPr) ? parsedPr : undefined,
+      Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1,
+    );
+  }
+
+  @RequirePermission('workspace:read')
+  @Get('repositories/:repoId/github-releases')
+  getGitHubReleases(
+    @Param('repoId') repoId: string,
+    @CurrentUser() user: RequestUser,
+    @Query('page') page?: string,
+  ) {
+    const parsedPage = page ? Number(page) : 1;
+    return this.releasesService.getGitHubReleases(
+      user.id,
+      repoId,
+      Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1,
     );
   }
 

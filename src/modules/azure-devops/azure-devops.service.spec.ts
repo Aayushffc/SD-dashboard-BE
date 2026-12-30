@@ -25,6 +25,7 @@ describe('AzureDevopsService', () => {
       delete: vi.fn(),
     },
     azureWorkItem: {
+      findUnique: vi.fn(),
       findMany: vi.fn(),
       upsert: vi.fn(),
       count: vi.fn(),
@@ -278,5 +279,34 @@ describe('AzureDevopsService', () => {
       }),
     );
     fetchSpy.mockRestore();
+  });
+
+  it('returns cached fields cleanly in getWorkItemDetail when Azure returns an error', async () => {
+    mockPrisma.azureWorkItem.findUnique.mockResolvedValue({
+      id: 'wi-1',
+      externalId: 404,
+      title: 'Fix login redirect',
+      workItemType: 'Bug',
+      state: 'Active',
+      assignedTo: 'Alex',
+      priority: 1,
+      url: 'https://dev.azure.com/org/proj/_workitems/edit/404',
+      projectId: 'p1',
+      project: {
+        id: 'p1',
+        code: 'ENG',
+        name: 'EngOps',
+        azureConnection: null,
+      },
+    });
+
+    const detail = await service.getWorkItemDetail('u1', 'wi-1');
+    expect(detail).toMatchObject({
+      id: 'wi-1',
+      externalId: 404,
+      title: 'Fix login redirect',
+      liveSynced: false,
+      liveError: 'No Azure DevOps connection found for this project.',
+    });
   });
 });

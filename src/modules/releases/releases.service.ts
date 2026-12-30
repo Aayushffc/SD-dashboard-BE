@@ -484,17 +484,23 @@ export class ReleasesService {
     return this.githubService.getRepoBranchesAndTags(userId, repoId);
   }
 
+  async getGitHubReleases(userId: string, repoId: string, page = 1) {
+    return this.githubService.getRepositoryGitHubReleases(userId, repoId, page);
+  }
+
   async getLatestMergedPr(
     userId: string,
     repoId: string,
     branch?: string,
     prNumber?: number,
+    page = 1,
   ) {
     const result = await this.githubService.getLatestMergedPrOnBranch(
       userId,
       repoId,
       branch,
       prNumber,
+      page,
     );
 
     const ticketIds = new Set<number>();

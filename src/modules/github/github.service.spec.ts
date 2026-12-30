@@ -168,4 +168,67 @@ describe('GithubService', () => {
       service.registerRepoWebhook('u1', 'repo1', 'http://localhost:4000'),
     ).rejects.toThrow(BadRequestException);
   });
+
+  it('lists accessible repos across multiple connected GitHub OAuth accounts with account tags', async () => {
+    mockPrisma.account.findMany
+      .mockResolvedValueOnce([
+        {
+          provider: 'github-oauth',
+          providerAccountId: 'u1-200',
+          session_state: 'second-user',
+          access_token: 'tok-2',
+        },
+        {
+          provider: 'github-oauth',
+          providerAccountId: 'u1-100',
+          session_state: 'first-user',
+          access_token: 'tok-1',
+        },
+      ])
+      .mockResolvedValueOnce([]);
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const auth = (init?.headers as Record<string, string>)?.Authorization ?? '';
+      if (auth.includes('tok-2')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 2,
+              full_name: 'second-org/api',
+              name: 'api',
+              description: null,
+              private: true,
+              default_branch: 'main',
+              html_url: 'https://github.com/second-org/api',
+              owner: { login: 'second-org' },
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify([
+          {
+            id: 1,
+            full_name: 'first-org/web',
+            name: 'web',
+            description: null,
+            private: false,
+            default_branch: 'main',
+            html_url: 'https://github.com/first-org/web',
+            owner: { login: 'first-org' },
+          },
+        ]),
+        { status: 200 },
+      );
+    });
+
+    const repos = await service.listAccessibleRepos('u1');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(repos).toHaveLength(2);
+    expect(repos.map((r) => `${r.fullName}@${r.accountUsername}`)).toEqual([
+      'second-org/api@second-user',
+      'first-org/web@first-user',
+    ]);
+  });
 });

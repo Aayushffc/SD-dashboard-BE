@@ -77,7 +77,7 @@ describe('ReleasesController', () => {
     mockReleasesService.handleGitHubWebhook.mockResolvedValue({ processed: true });
 
     await controller.getLatestMergedPr('repo1', user, 'main', '42');
-    expect(mockReleasesService.getLatestMergedPr).toHaveBeenCalledWith('u1', 'repo1', 'main', 42);
+    expect(mockReleasesService.getLatestMergedPr).toHaveBeenCalledWith('u1', 'repo1', 'main', 42, 1);
 
     await controller.getLatestMergedPr('repo1', user, 'main', 'not-a-number');
     expect(mockReleasesService.getLatestMergedPr).toHaveBeenCalledWith(
@@ -85,6 +85,7 @@ describe('ReleasesController', () => {
       'repo1',
       'main',
       undefined,
+      1,
     );
 
     await controller.handleGitHubWebhook('', 'sha256=abc', { ref: 'refs/heads/main' });

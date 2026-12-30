@@ -6,6 +6,7 @@ export const connectRepoSchema = z.object({
     .string()
     .trim()
     .min(1, 'Select a Project to connect this repository to.'),
+  accountId: z.string().trim().optional().nullable(),
   token: z.string().trim().optional().nullable(),
   importReadmeToDocs: z.boolean().optional().default(false),
 });
@@ -19,7 +20,7 @@ export const savePatSchema = z.object({
 });
 
 export const importDocsSchema = z.object({
-  paths: z.array(z.string().trim().min(1)).max(25).optional(),
+  paths: z.array(z.string().trim().min(1)).max(1000).optional(),
   token: z.string().trim().optional().nullable(),
 });
 

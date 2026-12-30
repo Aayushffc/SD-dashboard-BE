@@ -57,8 +57,7 @@ async function main() {
     { key: "release:write", module: "releases", description: "Create and edit releases, changes, notes, and templates." },
     { key: "release:approve", module: "releases", description: "Approve, publish, and delete releases." },
     { key: "integration:write", module: "integrations", description: "Connect and manage GitHub, Azure DevOps, and AI integrations." },
-    { key: "qa:write", module: "qa", description: "Trigger CI test runs, detect tests, verify repo profiles, and analyze test gaps." },
-    { key: "qa:approve", module: "qa", description: "Approve or reject automated QA quality gates for releases." },
+    { key: "qa:write", module: "qa", description: "Detect repository tests, ingest CI test runs, and analyze test coverage." },
   ];
 
   const permissionMap: Record<string, string> = {};
@@ -80,6 +79,7 @@ async function main() {
           "requirement:write",
           "task:write",
           "decision:write",
+          "qa:approve",
         ],
       },
     },
@@ -104,7 +104,6 @@ async function main() {
         "release:approve",
         "integration:write",
         "qa:write",
-        "qa:approve",
       ],
     },
     {

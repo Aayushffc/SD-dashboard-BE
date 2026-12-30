@@ -11,6 +11,7 @@ export const azureConnectSchema = z.object({
   azureProject: z.string().trim().min(1).max(120),
   pat: z.string().trim().optional().nullable(),
   authSource: azureAuthSourceSchema.optional(),
+  background: z.boolean().optional(),
 });
 
 export const azureDiscoverSchema = z.object({

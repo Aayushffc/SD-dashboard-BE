@@ -25,12 +25,12 @@ describe('PermissionsService', () => {
 
   it('unions and dedupes permission keys across active roles', async () => {
     mockPrisma.userRoleAssignment.findMany.mockResolvedValue([
-      { role: { permissions: [{ permission: { key: 'workspace:read' } }, { permission: { key: 'task:write' } }] } },
-      { role: { permissions: [{ permission: { key: 'task:write' } }, { permission: { key: 'module:write' } }] } },
+      { role: { permissions: [{ permission: { key: 'workspace:read' } }, { permission: { key: 'release:write' } }] } },
+      { role: { permissions: [{ permission: { key: 'release:write' } }, { permission: { key: 'module:write' } }] } },
     ]);
 
     const keys = await service.getForUser('u1');
-    expect(keys).toEqual(['workspace:read', 'task:write', 'module:write']);
+    expect(keys).toEqual(['workspace:read', 'release:write', 'module:write']);
     expect(mockPrisma.userRoleAssignment.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { userId: 'u1', role: { isActive: true } } }),
     );

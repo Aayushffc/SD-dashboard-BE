@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  type OnModuleInit,
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service.js';
 import type { CreateRoleDto } from './dto/create-role.dto.js';
@@ -10,6 +11,11 @@ import type { SetRolePermissionsDto } from './dto/set-role-permissions.dto.js';
 import type { SetUserRolesDto } from './dto/set-user-roles.dto.js';
 import type { UpdateRoleDto } from './dto/update-role.dto.js';
 import { PermissionsService } from './permissions.service.js';
+import {
+  CANONICAL_PERMISSIONS,
+  CANONICAL_PERMISSION_KEYS,
+  OBSOLETE_PERMISSION_KEYS,
+} from './rbac.permissions.js';
 
 const ROLE_PUBLIC_SELECT = {
   id: true,
@@ -22,11 +28,40 @@ const ROLE_PUBLIC_SELECT = {
 } as const;
 
 @Injectable()
-export class RbacService {
+export class RbacService implements OnModuleInit {
   constructor(
     private readonly prisma: PrismaService,
     private readonly permissionsService: PermissionsService,
   ) {}
+
+  async onModuleInit() {
+    await this.reconcileCanonicalPermissions();
+  }
+
+  async reconcileCanonicalPermissions() {
+    if (
+      !this.prisma?.permission ||
+      typeof this.prisma.permission.deleteMany !== 'function' ||
+      typeof this.prisma.permission.upsert !== 'function'
+    ) {
+      return;
+    }
+    try {
+      await this.prisma.permission.deleteMany({
+        where: { key: { in: [...OBSOLETE_PERMISSION_KEYS] } },
+      });
+      for (const perm of CANONICAL_PERMISSIONS) {
+        await this.prisma.permission.upsert({
+          where: { key: perm.key },
+          update: { module: perm.module, description: perm.description },
+          create: perm,
+        });
+      }
+      this.permissionsService.clearCache();
+    } catch {
+      // Ignore reconciliation errors if schema is not migrated yet during CLI tasks
+    }
+  }
 
   // ---------------------------------------------------------------- permissions
 
@@ -34,8 +69,9 @@ export class RbacService {
     const permissions = await this.prisma.permission.findMany({
       orderBy: [{ module: 'asc' }, { key: 'asc' }],
     });
-    const modules = new Map<string, typeof permissions>();
-    for (const permission of permissions) {
+    const canonical = permissions.filter((p) => CANONICAL_PERMISSION_KEYS.has(p.key));
+    const modules = new Map<string, typeof canonical>();
+    for (const permission of canonical) {
       const list = modules.get(permission.module) ?? [];
       list.push(permission);
       modules.set(permission.module, list);

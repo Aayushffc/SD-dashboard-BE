@@ -94,6 +94,21 @@ export class AzureDevopsController {
     return this.azureService.connectAndSync(user.id, body);
   }
 
+  @RequirePermission('workspace:read')
+  @Get('connections/:projectId/sync-status')
+  getSyncStatus(@Param('projectId') projectId: string) {
+    return this.azureService.getSyncStatus(projectId);
+  }
+
+  @RequirePermission('workspace:read')
+  @Get('work-items/:id')
+  getWorkItemDetail(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+  ) {
+    return this.azureService.getWorkItemDetail(user.id, id);
+  }
+
   @RequirePermission('integration:write')
   @Delete('connections/:id')
   removeConnection(@Param('id') id: string) {

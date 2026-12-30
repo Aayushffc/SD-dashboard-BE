@@ -58,7 +58,7 @@ export class ProjectsService {
               },
               pullRequests: {
                 take: 25,
-                orderBy: [{ updatedAt: 'desc' }, { prNumber: 'desc' }],
+                orderBy: [{ prNumber: 'desc' }],
               },
               _count: {
                 select: {
@@ -78,7 +78,6 @@ export class ProjectsService {
           },
           azureConnection: true,
           azureWorkItems: {
-            take: 200,
             orderBy: [{ externalId: 'desc' }],
           },
           destinations: {

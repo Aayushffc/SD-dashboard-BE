@@ -11,6 +11,7 @@ import {
   buildEmbeddingChunksForFile,
   classifyRepoFile,
   getFileExtension,
+  isResolvableRepoLink,
   parseCodeFile,
   parseMarkdownSections,
   resolveImportTarget,
@@ -87,30 +88,53 @@ export class RepoIntelligenceService {
     }
 
     const results: (number[] | null)[] = [];
-    const batchSize = 20;
+    const batchSize = 50;
+    let rateLimited = false;
+
+    const callBatch = (slice: string[]) =>
+      fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:batchEmbedContents?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            requests: slice.map((text) => ({
+              model: `models/${model}`,
+              content: { parts: [{ text: text.slice(0, 6000) }] },
+              taskType,
+              outputDimensionality: 768,
+            })),
+          }),
+          signal: AbortSignal.timeout(20_000),
+        },
+      );
 
     for (let i = 0; i < texts.length; i += batchSize) {
       const slice = texts.slice(i, i + batchSize);
+      if (rateLimited) {
+        for (let j = 0; j < slice.length; j += 1) results.push(null);
+        continue;
+      }
+      if (i > 0) {
+        await new Promise((r) => setTimeout(r, 350));
+      }
       try {
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:batchEmbedContents?key=${encodeURIComponent(apiKey)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              requests: slice.map((text) => ({
-                model: `models/${model}`,
-                content: { parts: [{ text: text.slice(0, 6000) }] },
-                taskType,
-                outputDimensionality: 768,
-              })),
-            }),
-            signal: AbortSignal.timeout(20_000),
-          },
-        );
+        let res = await callBatch(slice);
+
+        if (res.status === 429) {
+          await new Promise((r) => setTimeout(r, 1500));
+          res = await callBatch(slice);
+        }
 
         if (!res.ok) {
-          this.logger.warn(`Gemini batchEmbedContents HTTP ${res.status}`);
+          if (res.status === 429) {
+            rateLimited = true;
+            this.logger.warn(
+              'Gemini batchEmbedContents HTTP 429 — pausing remaining embeddings for this pass',
+            );
+          } else {
+            this.logger.warn(`Gemini batchEmbedContents HTTP ${res.status}`);
+          }
           for (let j = 0; j < slice.length; j += 1) results.push(null);
           continue;
         }
@@ -389,16 +413,14 @@ export class RepoIntelligenceService {
         });
       }
 
-      // Sort changed files by priority and cap per sync pass for Render safety
+      // Sort changed files by priority without dropping files in larger repos
       changedBlobs.sort(
         (a, b) => FILE_TYPE_PRIORITY[a.fileType] - FILE_TYPE_PRIORITY[b.fileType],
       );
-      const filesToParse = changedBlobs
-        .filter((b) => b.fileType !== 'OTHER')
-        .slice(0, 120);
+      const filesToParse = changedBlobs.filter((b) => b.fileType !== 'OTHER');
 
       // Upsert Layer 1 metadata for all changed blobs in batches
-      const blobsToUpsert = changedBlobs.slice(0, 500);
+      const blobsToUpsert = changedBlobs;
       for (let i = 0; i < blobsToUpsert.length; i += 15) {
         const batch = blobsToUpsert.slice(i, i + 15);
         await Promise.all(
@@ -441,8 +463,6 @@ export class RepoIntelligenceService {
       }
 
       const pendingChunks: PreparedEmbeddingChunk[] = [];
-      const changedSourcePaths = new Set<string>();
-      const updatedDocPaths = new Set<string>();
       const parsedTestContents = new Map<string, string>();
 
       // Process Layer 2 (AST) + Layer 3 (Markdown) for modified/added files
@@ -471,9 +491,6 @@ export class RepoIntelligenceService {
             blob.fileType === 'TEST' ||
             blob.fileType === 'SCHEMA'
           ) {
-            if (blob.fileType === 'SOURCE') {
-              changedSourcePaths.add(blob.path);
-            }
             if (blob.fileType === 'TEST') {
               parsedTestContents.set(blob.path, content);
             }
@@ -536,7 +553,6 @@ export class RepoIntelligenceService {
               }),
             );
           } else if (blob.fileType === 'DOC') {
-            updatedDocPaths.add(blob.path);
             const sections = parseMarkdownSections(blob.path, content);
             await this.prisma.repoDocSection.deleteMany({
               where: { fileId: fileRecord.id },
@@ -545,7 +561,7 @@ export class RepoIntelligenceService {
               await this.prisma.repoDocSection.createMany({
                 data: sections.map((sec) => {
                   const brokenLinks = sec.linkedPaths.filter(
-                    (p) => !allKnownPaths.has(p),
+                    (p) => !isResolvableRepoLink(p, allKnownPaths),
                   );
                   return {
                     fileId: fileRecord.id,
@@ -588,18 +604,6 @@ export class RepoIntelligenceService {
             );
           }
         }
-      }
-
-      // Layer 3 Freshness Check: flag doc sections whose linked source files changed
-      if (changedSourcePaths.size > 0) {
-        await this.prisma.repoDocSection.updateMany({
-          where: {
-            repositoryId: repo.id,
-            filePath: { notIn: [...updatedDocPaths] },
-            linkedPaths: { hasSome: [...changedSourcePaths] },
-          },
-          data: { isOutdated: true },
-        });
       }
 
       // Layer 4: Persist & embed changed chunks via Gemini pgvector (skipping unchanged hashes)
@@ -734,10 +738,10 @@ export class RepoIntelligenceService {
     explicitToken?: string | null,
   ) {
     const [branchesRes, tagsRes] = await Promise.all([
-      this.githubService.fetchGitHubApi(userId, `${baseUrl}/branches?per_page=40`, {
+      this.githubService.fetchGitHubApi(userId, `${baseUrl}/branches?per_page=100`, {
         explicitToken,
       }),
-      this.githubService.fetchGitHubApi(userId, `${baseUrl}/tags?per_page=30`, {
+      this.githubService.fetchGitHubApi(userId, `${baseUrl}/tags?per_page=50`, {
         explicitToken,
       }),
     ]);
@@ -1982,7 +1986,6 @@ export class RepoIntelligenceService {
       this.prisma.repoIndexedFile.findMany({
         where: { repositoryId, isDeleted: false },
         orderBy: [{ fileType: 'asc' }, { path: 'asc' }],
-        take: 300,
         select: {
           id: true,
           path: true,

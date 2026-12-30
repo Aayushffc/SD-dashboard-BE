@@ -120,8 +120,11 @@ export class GithubController {
 
   @RequirePermission('workspace:read')
   @Get('available-repos')
-  listAvailableRepos(@CurrentUser() user: RequestUser) {
-    return this.githubService.listAccessibleRepos(user.id);
+  listAvailableRepos(
+    @CurrentUser() user: RequestUser,
+    @Query('accountId') accountId?: string,
+  ) {
+    return this.githubService.listAccessibleRepos(user.id, accountId);
   }
 
   @RequirePermission('integration:write')
@@ -149,6 +152,57 @@ export class GithubController {
   @Get('repos/:id/details')
   getRepoDetails(@CurrentUser() user: RequestUser, @Param('id') id: string) {
     return this.githubService.getRepoDetails(user.id, id);
+  }
+
+  @RequirePermission('workspace:read')
+  @Get('repos/:id/pulls')
+  getRepoPullRequests(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Query('page') page?: string,
+    @Query('state') state?: string,
+  ) {
+    const parsedPage = page ? Number(page) : 1;
+    const validState =
+      state === 'open' || state === 'closed' ? state : 'all';
+    return this.githubService.getRepositoryPullRequests(
+      user.id,
+      id,
+      Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1,
+      validState,
+    );
+  }
+
+  @RequirePermission('workspace:read')
+  @Get('repos/:id/commits')
+  getRepoCommits(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Query('page') page?: string,
+    @Query('branch') branch?: string,
+  ) {
+    const parsedPage = page ? Number(page) : 1;
+    return this.githubService.getRepositoryCommits(
+      user.id,
+      id,
+      Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1,
+      branch,
+    );
+  }
+
+  @RequirePermission('workspace:read')
+  @Get('repos/:id/github-releases')
+  getRepoGitHubReleases(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Query('page') page?: string,
+  ) {
+    const parsedPage = page ? Number(page) : 1;
+    return this.githubService.getRepositoryGitHubReleases(
+      user.id,
+      id,
+      Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1,
+    );
   }
 
   @RequirePermission('workspace:read')
