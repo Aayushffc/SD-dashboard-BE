@@ -26,3 +26,28 @@ export const generateTemplateTicketsSchema = z.object({
 });
 
 export type GenerateTemplateTicketsDto = z.infer<typeof generateTemplateTicketsSchema>;
+
+export const ticketTaskBlueprintSchema = z.object({
+  layer: z.enum(['BE', 'FE', 'QA']),
+  titlePattern: z.string().trim().min(3, 'Task title must be at least 3 characters.').max(240),
+  descriptionPattern: z
+    .string()
+    .trim()
+    .min(3, 'Task description must be at least 3 characters.')
+    .max(2000),
+  effort: z.coerce.number().int().min(1).max(40),
+  tags: z.array(z.string().trim().min(1).max(30)).max(8).optional().default([]),
+});
+
+export const ticketTaskBlueprintsSchema = z
+  .array(ticketTaskBlueprintSchema)
+  .min(1, 'Add at least one task to the template.')
+  .max(12, 'A template can have at most 12 tasks.');
+
+export const updateTicketTemplateSchema = z.object({
+  tasks: ticketTaskBlueprintsSchema.refine((tasks) => tasks.some((task) => task.layer === 'FE'), {
+    message: 'Template must include at least one FE task.',
+  }),
+});
+
+export type UpdateTicketTemplateDto = z.infer<typeof updateTicketTemplateSchema>;

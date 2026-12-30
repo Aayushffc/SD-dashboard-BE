@@ -681,6 +681,13 @@ model ActivityLog {
   @@index([createdAt(sort: Desc)])
 }
 
+model TicketTemplate {
+  id              String          @id @default(cuid())
+  requirementType RequirementType @unique
+  tasks           Json
+  updatedAt       DateTime        @updatedAt
+}
+
 model WorkspaceSetting {
   id                  String        @id @default("default")
   workspaceName       String        @default("Engineering Operations Hub")

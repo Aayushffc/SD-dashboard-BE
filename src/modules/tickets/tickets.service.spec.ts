@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../../database/prisma.service.js';
 import { TicketsService } from './tickets.service.js';
@@ -9,6 +10,12 @@ describe('TicketsService', () => {
   const mockPrisma = {
     project: { findUnique: vi.fn() },
     azureDevOpsConnection: { findUnique: vi.fn() },
+    ticketTemplate: {
+      findMany: vi.fn(),
+      findUnique: vi.fn(),
+      upsert: vi.fn(),
+      deleteMany: vi.fn(),
+    },
   };
 
   beforeEach(async () => {
@@ -172,5 +179,134 @@ describe('TicketsService', () => {
     const tasks = tickets.slice(3);
     expect(tasks.filter((t) => t.layer === 'FE')).toHaveLength(1);
     expect(tasks.some((t) => t.title.startsWith('[FE] Integrate UI states'))).toBe(true);
+  });
+
+  it('lists all requirement types with built-in defaults merged with saved overrides', async () => {
+    const savedTask = {
+      layer: 'FE' as const,
+      titlePattern: 'Custom FE for {{title}}',
+      descriptionPattern: 'Custom FE scope: {{description}}',
+      effort: 5,
+      tags: ['frontend'],
+    };
+    mockPrisma.ticketTemplate.findMany.mockResolvedValue([
+      {
+        requirementType: 'SECURITY',
+        tasks: [savedTask],
+        updatedAt: new Date('2026-12-31T10:00:00.000Z'),
+      },
+    ]);
+
+    const templates = await service.listTemplates();
+
+    expect(templates).toHaveLength(7);
+    const security = templates.find((t) => t.requirementType === 'SECURITY');
+    expect(security).toMatchObject({
+      label: 'Security',
+      tasks: [savedTask],
+      isCustomized: true,
+      updatedAt: '2026-12-31T10:00:00.000Z',
+    });
+    expect(security?.defaultTasks.length).toBeGreaterThan(0);
+
+    const functional = templates.find((t) => t.requirementType === 'FUNCTIONAL');
+    expect(functional).toMatchObject({ isCustomized: false, updatedAt: null });
+    expect(functional?.tasks).toEqual(functional?.defaultTasks);
+  });
+
+  it('saves a custom template, rejects missing FE tasks, and resets to default', async () => {
+    const customTasks = [
+      {
+        layer: 'FE' as const,
+        titlePattern: 'Custom FE for {{title}}',
+        descriptionPattern: 'Custom description for {{description}}',
+        effort: 3,
+        tags: ['frontend'],
+      },
+    ];
+    mockPrisma.ticketTemplate.upsert.mockResolvedValue({
+      requirementType: 'FUNCTIONAL',
+      tasks: customTasks,
+      updatedAt: new Date('2026-12-31T11:00:00.000Z'),
+    });
+
+    const saved = await service.updateTemplate('FUNCTIONAL', { tasks: customTasks });
+    expect(saved).toMatchObject({
+      requirementType: 'FUNCTIONAL',
+      tasks: customTasks,
+      isCustomized: true,
+      updatedAt: '2026-12-31T11:00:00.000Z',
+    });
+    expect(mockPrisma.ticketTemplate.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { requirementType: 'FUNCTIONAL' } }),
+    );
+
+    await expect(
+      service.updateTemplate('FUNCTIONAL', {
+        tasks: [
+          {
+            layer: 'BE',
+            titlePattern: 'BE only {{title}}',
+            descriptionPattern: 'No frontend task here',
+            effort: 2,
+            tags: [],
+          },
+        ],
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(service.updateTemplate('UNKNOWN', { tasks: customTasks })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+
+    mockPrisma.ticketTemplate.deleteMany.mockResolvedValue({ count: 1 });
+    const reset = await service.resetTemplate('FUNCTIONAL');
+    expect(reset.isCustomized).toBe(false);
+    expect(reset.updatedAt).toBeNull();
+    expect(reset.tasks).toEqual(reset.defaultTasks);
+    expect(mockPrisma.ticketTemplate.deleteMany).toHaveBeenCalledWith({
+      where: { requirementType: 'FUNCTIONAL' },
+    });
+  });
+
+  it('generates tickets from saved template tasks even when scope has multiple clauses', async () => {
+    mockPrisma.project.findUnique.mockResolvedValue(null);
+    mockPrisma.azureDevOpsConnection.findUnique.mockResolvedValue(null);
+    mockPrisma.ticketTemplate.findUnique.mockResolvedValue({
+      requirementType: 'FUNCTIONAL',
+      tasks: [
+        {
+          layer: 'FE',
+          titlePattern: 'Custom FE for {{title}} ({{code}})',
+          descriptionPattern: 'Custom scope: {{description}}',
+          effort: 5,
+          tags: ['custom'],
+        },
+      ],
+      updatedAt: new Date(),
+    });
+
+    const result = await service.generateFromTemplate({
+      title: 'Checkout redesign',
+      description: 'Build the checkout layout\nWire the payment form into the UI',
+      requirementType: 'FUNCTIONAL',
+      priority: 2,
+      acceptanceCriteria: '',
+      requirementCode: 'REQ-77',
+      projectId: null,
+      azureConnectionId: null,
+    });
+
+    const tasks = result.tickets.slice(3);
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({
+      layer: 'FE',
+      title: '[FE] Custom FE for Checkout redesign (REQ-77)',
+      effort: 5,
+    });
+    expect(tasks[0].description).toContain('Custom scope:');
+    expect(tasks[0].tags).toContain('custom');
+    expect(tasks[0].tags).toContain('REQ-77');
+    expect(result.analysis.summary).toContain('saved Functional template');
   });
 });

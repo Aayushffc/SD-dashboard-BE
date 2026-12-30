@@ -19,7 +19,7 @@ export interface TemplateTicketInput {
   areaPath: string;
 }
 
-interface TaskBlueprint {
+export interface TaskBlueprint {
   layer: Exclude<TicketLayer, 'General'>;
   titlePattern: string;
   descriptionPattern: string;
@@ -298,6 +298,11 @@ const BLUEPRINTS_BY_TYPE: Record<TemplateRequirementType, TaskBlueprint[]> = {
   ],
 };
 
+export function getDefaultBlueprints(requirementType: TemplateRequirementType): TaskBlueprint[] {
+  const blueprints = BLUEPRINTS_BY_TYPE[requirementType] ?? BLUEPRINTS_BY_TYPE.FUNCTIONAL;
+  return blueprints.map((blueprint) => ({ ...blueprint, tags: [...blueprint.tags] }));
+}
+
 const PLACEHOLDER_REGEX = /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g;
 
 function fillPattern(pattern: string, values: Record<string, string>): string {
@@ -384,7 +389,7 @@ interface TaskSeed {
   tags: string[];
 }
 
-function buildTaskSeeds(input: TemplateTicketInput): TaskSeed[] {
+function buildTaskSeeds(input: TemplateTicketInput, customBlueprints?: TaskBlueprint[]): TaskSeed[] {
   const values: Record<string, string> = {
     title: input.title,
     code: input.code,
@@ -392,7 +397,7 @@ function buildTaskSeeds(input: TemplateTicketInput): TaskSeed[] {
   };
 
   const clauses = parseScopeClauses(input.description);
-  if (clauses.length >= 2) {
+  if (!customBlueprints && clauses.length >= 2) {
     const clauseSeeds: TaskSeed[] = clauses.map((clause) => {
       const layer = inferLayer(clause);
       return {
@@ -431,18 +436,21 @@ function buildTaskSeeds(input: TemplateTicketInput): TaskSeed[] {
     ];
   }
 
-  return (BLUEPRINTS_BY_TYPE[input.requirementType] ?? BLUEPRINTS_BY_TYPE.FUNCTIONAL).map(
-    (blueprint) => ({
-      layer: blueprint.layer,
-      title: fillPattern(blueprint.titlePattern, values),
-      description: `${fillPattern(blueprint.descriptionPattern, values)}\n\nRequirement: ${input.code} — ${input.title}`,
-      effort: blueprint.effort,
-      tags: blueprint.tags,
-    }),
-  );
+  const blueprints =
+    customBlueprints ?? BLUEPRINTS_BY_TYPE[input.requirementType] ?? BLUEPRINTS_BY_TYPE.FUNCTIONAL;
+  return blueprints.map((blueprint) => ({
+    layer: blueprint.layer,
+    title: fillPattern(blueprint.titlePattern, values),
+    description: `${fillPattern(blueprint.descriptionPattern, values)}\n\nRequirement: ${input.code} — ${input.title}`,
+    effort: blueprint.effort,
+    tags: blueprint.tags,
+  }));
 }
 
-export function buildTemplateTickets(input: TemplateTicketInput): GeneratedTicketItem[] {
+export function buildTemplateTickets(
+  input: TemplateTicketInput,
+  customBlueprints?: TaskBlueprint[],
+): GeneratedTicketItem[] {
   const acceptanceCriteria = buildAcceptanceCriteria(input);
   const storyPoints = storyPointsForPriority(input.priority);
   const typeTag = input.requirementType.toLowerCase();
@@ -495,7 +503,7 @@ export function buildTemplateTickets(input: TemplateTicketInput): GeneratedTicke
     tags: `template; user-story; ${typeTag}`,
   });
 
-  const seeds = buildTaskSeeds(input);
+  const seeds = buildTaskSeeds(input, customBlueprints);
   seeds.forEach((seed, index) => {
     const title = taskTitle(seed.layer, seed.title);
     tickets.push({
