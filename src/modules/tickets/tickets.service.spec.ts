@@ -293,7 +293,7 @@ describe('TicketsService', () => {
       priority: 2,
       acceptanceCriteria: '',
       requirementCode: 'REQ-77',
-      projectId: null,
+      projectId: 'p1',
       azureConnectionId: null,
     });
 

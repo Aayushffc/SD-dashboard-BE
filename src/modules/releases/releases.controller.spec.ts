@@ -13,6 +13,8 @@ describe('ReleasesController', () => {
     deleteTemplate: vi.fn(),
     getRepositoryRefs: vi.fn(),
     getLatestMergedPr: vi.fn(),
+    getGitHubReleases: vi.fn(),
+    syncGitHubReleasesToDashboard: vi.fn(),
     updateRepositoryAutomation: vi.fn(),
     createReleaseFromPrOrBranch: vi.fn(),
     handleGitHubWebhook: vi.fn(),
@@ -131,5 +133,18 @@ describe('ReleasesController', () => {
       'u1',
     );
     expect(mockReleasesService.retryPublication).toHaveBeenCalledWith('rel1', 'pub1', 'u1');
+
+    mockReleasesService.getGitHubReleases.mockResolvedValue({ releases: [], hasMore: false });
+    mockReleasesService.syncGitHubReleasesToDashboard.mockResolvedValue({
+      repositoryId: 'repo1',
+      fullName: 'org/repo',
+      syncedCount: 2,
+    });
+
+    await controller.getGitHubReleases('repo1', user, '2');
+    await controller.syncGitHubReleases('repo1', user);
+
+    expect(mockReleasesService.getGitHubReleases).toHaveBeenCalledWith('u1', 'repo1', 2);
+    expect(mockReleasesService.syncGitHubReleasesToDashboard).toHaveBeenCalledWith('u1', 'repo1');
   });
 });

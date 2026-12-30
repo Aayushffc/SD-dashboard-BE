@@ -208,8 +208,11 @@ export const githubEndpoints = {
   workflowDispatch: (owner: string, repo: string, workflowId: string | number) =>
     `${repoBase(owner, repo)}/actions/workflows/${encodeURIComponent(String(workflowId))}/dispatches`,
 
-  runs: (owner: string, repo: string, perPage = 15) =>
-    `${repoBase(owner, repo)}/actions/runs?per_page=${perPage}`,
+  runs: (owner: string, repo: string, perPage = 15, page?: number) =>
+    `${repoBase(owner, repo)}/actions/runs${buildQuery({
+      per_page: perPage,
+      page,
+    })}`,
 
   runDetail: (owner: string, repo: string, runId: string | number) =>
     `${repoBase(owner, repo)}/actions/runs/${encodeURIComponent(String(runId))}`,

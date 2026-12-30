@@ -488,6 +488,10 @@ export class ReleasesService {
     return this.githubService.getRepositoryGitHubReleases(userId, repoId, page);
   }
 
+  async syncGitHubReleasesToDashboard(userId: string, repoId: string) {
+    return this.githubService.syncRepositoryReleasesToDashboard(userId, repoId);
+  }
+
   async getLatestMergedPr(
     userId: string,
     repoId: string,

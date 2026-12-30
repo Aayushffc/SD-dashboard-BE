@@ -50,12 +50,16 @@ export class RepoWorkspaceService {
       hubDocuments,
       projectRepositories,
       discoveredVersions,
+      releases,
     ] = await Promise.all([
       this.githubService.getRepoDetails(userId, repositoryId).catch(() => null),
       this.prisma.repoCommit.findMany({
-        where: { repositoryId },
+        where: {
+          repositoryId,
+          branch: intelligence.repository.defaultBranch,
+        },
         orderBy: [{ committedAt: 'desc' }, { createdAt: 'desc' }],
-        take: 40,
+        take: 25,
       }),
       this.prisma.gitHubPullRequest.findMany({
         where: { repositoryId },
@@ -65,7 +69,7 @@ export class RepoWorkspaceService {
       this.prisma.gitHubWorkflowRun.findMany({
         where: { repositoryId },
         orderBy: [{ startedAt: 'desc' }, { createdAt: 'desc' }],
-        take: 30,
+        take: 15,
       }),
       this.prisma.repoTestProfile.findUnique({ where: { repositoryId } }),
       this.prisma.repoFileDependency.findMany({
@@ -135,7 +139,27 @@ export class RepoWorkspaceService {
           },
         },
         orderBy: [{ filePath: 'asc' }, { lineNumber: 'asc' }],
-        take: 400,
+      }),
+      this.prisma.projectRelease.findMany({
+        where: {
+          projectId: intelligence.repository.projectId,
+          OR: [{ repositoryId }, { repositoryId: null }],
+        },
+        orderBy: [{ publishedAt: 'desc' }, { createdAt: 'desc' }],
+        take: 30,
+        select: {
+          id: true,
+          name: true,
+          version: true,
+          environment: true,
+          status: true,
+          releaseType: true,
+          sourceBranch: true,
+          targetTag: true,
+          deploymentUrl: true,
+          publishedAt: true,
+          createdAt: true,
+        },
       }),
     ]);
 
@@ -271,6 +295,7 @@ export class RepoWorkspaceService {
         } | null) ?? { dependencies: {}, devDependencies: {} },
       },
       hubDocuments,
+      releases,
     };
   }
 

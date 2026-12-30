@@ -59,15 +59,122 @@ const FILE_TYPE_PRIORITY: Record<RepoFileType, number> = {
   OTHER: 6,
 };
 
+export interface RepoSyncStageStatus {
+  status: 'idle' | 'syncing' | 'completed' | 'failed';
+  stage: number;
+  totalStages: number;
+  stageLabel: string;
+  detail: string | null;
+  processedFiles: number;
+  totalFiles: number;
+  discoveredTests: number;
+  error: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
 @Injectable()
 export class RepoIntelligenceService {
   private readonly logger = new Logger(RepoIntelligenceService.name);
+  private readonly syncJobs = new Map<string, RepoSyncStageStatus>();
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
     private readonly githubService: GithubService,
   ) {}
+
+  updateSyncProgress(
+    repositoryId: string,
+    patch: Partial<RepoSyncStageStatus>,
+  ): RepoSyncStageStatus {
+    const prev = this.syncJobs.get(repositoryId) ?? {
+      status: 'syncing' as const,
+      stage: 1,
+      totalStages: 4,
+      stageLabel: 'Syncing repository...',
+      detail: null,
+      processedFiles: 0,
+      totalFiles: 0,
+      discoveredTests: 0,
+      error: null,
+      startedAt: new Date().toISOString(),
+      completedAt: null,
+    };
+    const next: RepoSyncStageStatus = { ...prev, ...patch };
+    this.syncJobs.set(repositoryId, next);
+    return next;
+  }
+
+  async getSyncStatus(repositoryId: string): Promise<RepoSyncStageStatus> {
+    const active = this.syncJobs.get(repositoryId);
+    if (active) {
+      return active;
+    }
+    const repo = await this.prisma.repositoryConnection.findUnique({
+      where: { id: repositoryId },
+      select: {
+        indexingStatus: true,
+        indexingError: true,
+        lastIndexedAt: true,
+        lastSyncedAt: true,
+        _count: {
+          select: {
+            indexedFiles: true,
+            discoveredTests: true,
+          },
+        },
+      },
+    });
+    if (!repo) {
+      return {
+        status: 'idle',
+        stage: 0,
+        totalStages: 4,
+        stageLabel: 'Idle',
+        detail: null,
+        processedFiles: 0,
+        totalFiles: 0,
+        discoveredTests: 0,
+        error: null,
+        startedAt: null,
+        completedAt: null,
+      };
+    }
+
+    const mappedStatus: RepoSyncStageStatus['status'] =
+      repo.indexingStatus === 'INDEXING'
+        ? 'syncing'
+        : repo.indexingStatus === 'FAILED'
+          ? 'failed'
+          : repo.indexingStatus === 'INDEXED'
+            ? 'completed'
+            : 'idle';
+
+    return {
+      status: mappedStatus,
+      stage: mappedStatus === 'completed' ? 4 : mappedStatus === 'syncing' ? 3 : 0,
+      totalStages: 4,
+      stageLabel:
+        mappedStatus === 'syncing'
+          ? 'Indexing repository...'
+          : mappedStatus === 'failed'
+            ? 'Sync failed'
+            : mappedStatus === 'completed'
+              ? 'Synced'
+              : 'Idle',
+      detail: null,
+      processedFiles: repo._count.indexedFiles,
+      totalFiles: repo._count.indexedFiles,
+      discoveredTests: repo._count.discoveredTests,
+      error: repo.indexingError ?? null,
+      startedAt: null,
+      completedAt:
+        repo.lastIndexedAt?.toISOString() ??
+        repo.lastSyncedAt?.toISOString() ??
+        null,
+    };
+  }
 
   private getGeminiConfig() {
     const apiKey =
@@ -179,6 +286,17 @@ export class RepoIntelligenceService {
       data: { indexingStatus: 'INDEXING', indexingError: null },
     });
 
+    this.updateSyncProgress(repo.id, {
+      status: 'syncing',
+      stage: 3,
+      totalStages: 4,
+      stageLabel: 'Scanning repository file tree & git history...',
+      detail: null,
+      processedFiles: 0,
+      error: null,
+      completedAt: null,
+    });
+
     void this.indexRepository({
       repositoryId: repo.id,
       userId: params.userId,
@@ -229,6 +347,17 @@ export class RepoIntelligenceService {
     await this.prisma.repositoryConnection.update({
       where: { id: repo.id },
       data: { indexingStatus: 'INDEXING', indexingError: null },
+    });
+
+    this.updateSyncProgress(repo.id, {
+      status: 'syncing',
+      stage: 3,
+      totalStages: 4,
+      stageLabel: 'Scanning repository file tree & git history...',
+      detail: null,
+      processedFiles: 0,
+      error: null,
+      completedAt: null,
     });
 
     try {
@@ -471,6 +600,15 @@ export class RepoIntelligenceService {
         ? parseSourceList.filter((b) => b.fileType !== 'OTHER')
         : parseSourceList.filter((b) => b.fileType === 'TEST');
 
+      this.updateSyncProgress(repo.id, {
+        stage: 3,
+        totalStages: 4,
+        stageLabel: 'Updating file tree...',
+        detail: `${changedBlobs.length} changed file(s) · ${filesToParse.length} file(s) queued to parse`,
+        totalFiles: filesToParse.length,
+        processedFiles: 0,
+      });
+
       // Upsert Layer 1 metadata for all changed blobs in batches
       const blobsToUpsert = changedBlobs;
       for (let i = 0; i < blobsToUpsert.length; i += 15) {
@@ -520,6 +658,14 @@ export class RepoIntelligenceService {
       // Process Layer 2 (AST) + Layer 3 (Markdown) for modified/added files
       for (let i = 0; i < filesToParse.length; i += 8) {
         const batch = filesToParse.slice(i, i + 8);
+        this.updateSyncProgress(repo.id, {
+          stage: 4,
+          totalStages: 4,
+          stageLabel: 'Extracting code items, docs & test files...',
+          detail: `${Math.min(i + batch.length, filesToParse.length)} / ${filesToParse.length} files`,
+          processedFiles: Math.min(i + batch.length, filesToParse.length),
+          totalFiles: filesToParse.length,
+        });
         const contents = await Promise.all(
           batch.map((b) =>
             this.githubService.fetchRawRepoFile(
@@ -688,6 +834,14 @@ export class RepoIntelligenceService {
         }
 
         if (newChunks.length > 0) {
+          this.updateSyncProgress(repo.id, {
+            stage: 4,
+            totalStages: 4,
+            stageLabel: 'Generating search embeddings...',
+            detail: `${newChunks.length} new code/doc chunk(s)`,
+            processedFiles: filesToParse.length,
+            totalFiles: filesToParse.length,
+          });
           const vectors = await this.embedTexts(
             newChunks.map((c) => c.content),
             'RETRIEVAL_DOCUMENT',
@@ -727,6 +881,13 @@ export class RepoIntelligenceService {
         }
       }
 
+      this.updateSyncProgress(repo.id, {
+        stage: 4,
+        totalStages: 4,
+        stageLabel: 'Discovering automated tests...',
+        detail: `${activeFiles.filter((f) => f.fileType === 'TEST').length} test file(s)`,
+      });
+
       const frameworkContext = await this.syncTestProfile(
         repo.id,
         repo.projectId,
@@ -735,6 +896,7 @@ export class RepoIntelligenceService {
         params.explicitToken,
       );
 
+      let discoveredTotal = 0;
       if (frameworkContext) {
         await this.syncDiscoveredTests({
           repositoryId: repo.id,
@@ -751,6 +913,9 @@ export class RepoIntelligenceService {
           frameworkContext,
           explicitToken: params.explicitToken,
         });
+        discoveredTotal = await this.prisma.discoveredTestCase.count({
+          where: { repositoryId: repo.id },
+        });
       }
 
       const now = new Date();
@@ -763,6 +928,19 @@ export class RepoIntelligenceService {
           indexingStatus: 'INDEXED',
           indexingError: null,
         },
+      });
+
+      this.updateSyncProgress(repo.id, {
+        status: 'completed',
+        stage: 4,
+        totalStages: 4,
+        stageLabel: 'Sync complete',
+        detail: `${activeFiles.length} indexed file(s) · ${discoveredTotal} discovered test(s)`,
+        processedFiles: filesToParse.length,
+        totalFiles: filesToParse.length,
+        discoveredTests: discoveredTotal,
+        error: null,
+        completedAt: now.toISOString(),
       });
 
       return {
@@ -779,6 +957,12 @@ export class RepoIntelligenceService {
       await this.prisma.repositoryConnection.update({
         where: { id: repo.id },
         data: { indexingStatus: 'FAILED', indexingError: msg.slice(0, 500) },
+      });
+      this.updateSyncProgress(repo.id, {
+        status: 'failed',
+        stageLabel: 'Sync failed',
+        error: msg.slice(0, 300),
+        completedAt: new Date().toISOString(),
       });
       throw err;
     }
@@ -1259,6 +1443,7 @@ export class RepoIntelligenceService {
       }))
       .filter(
         (b) =>
+          isTestRepoPath(b.path) ||
           b.fileType === 'TEST' ||
           b.fileType === 'CONFIG' ||
           b.fileType === 'WORKFLOW',
@@ -1309,9 +1494,8 @@ export class RepoIntelligenceService {
     );
 
     const testPaths = relevantBlobs
-      .filter((b) => b.fileType === 'TEST')
-      .map((b) => b.path)
-      .slice(0, 120);
+      .filter((b) => isTestRepoPath(b.path) || b.fileType === 'TEST')
+      .map((b) => b.path);
 
     const contentsMap = new Map<string, string>();
     for (let i = 0; i < testPaths.length; i += 8) {
@@ -1409,8 +1593,7 @@ export class RepoIntelligenceService {
           !shouldIgnoreRepoPath(n.path, n.size ?? 0) &&
           isTestRepoPath(n.path),
       )
-      .map((n) => n.path)
-      .slice(0, 80);
+      .map((n) => n.path);
 
     const activeTestFiles = testPaths.map((p) => ({
       id: p,
@@ -1516,8 +1699,7 @@ export class RepoIntelligenceService {
     if (existingBranchVersionsCount === 0 && activeTestFiles.length > 0) {
       const missingPaths = activeTestFiles
         .map((f) => f.path)
-        .filter((p) => !contentsToParse.has(p))
-        .slice(0, 80);
+        .filter((p) => !contentsToParse.has(p));
 
       for (let i = 0; i < missingPaths.length; i += 8) {
         const batch = missingPaths.slice(i, i + 8);
@@ -2051,11 +2233,9 @@ export class RepoIntelligenceService {
       this.prisma.repoCodeSymbol.findMany({
         where: { repositoryId },
         orderBy: [{ kind: 'asc' }, { filePath: 'asc' }, { startLine: 'asc' }],
-        take: 200,
       }),
       this.prisma.repoFileDependency.findMany({
         where: { repositoryId, isTestLink: true, targetFileId: { not: null } },
-        take: 100,
         select: {
           sourceFile: { select: { path: true } },
           targetFile: { select: { path: true } },
@@ -2064,7 +2244,6 @@ export class RepoIntelligenceService {
       this.prisma.repoDocSection.findMany({
         where: { repositoryId },
         orderBy: [{ isOutdated: 'desc' }, { filePath: 'asc' }, { startLine: 'asc' }],
-        take: 120,
       }),
       this.prisma.repoBranch.findMany({
         where: { repositoryId },

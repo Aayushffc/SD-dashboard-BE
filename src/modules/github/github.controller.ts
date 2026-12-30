@@ -149,6 +149,12 @@ export class GithubController {
   }
 
   @RequirePermission('workspace:read')
+  @Get('repos/:id/sync-status')
+  getRepoSyncStatus(@Param('id') id: string) {
+    return this.repoIntelligence.getSyncStatus(id);
+  }
+
+  @RequirePermission('workspace:read')
   @Get('repos/:id/details')
   getRepoDetails(@CurrentUser() user: RequestUser, @Param('id') id: string) {
     return this.githubService.getRepoDetails(user.id, id);
@@ -202,6 +208,24 @@ export class GithubController {
       user.id,
       id,
       Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1,
+    );
+  }
+
+  @RequirePermission('workspace:read')
+  @Get('repos/:id/runs')
+  getRepoWorkflowRuns(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Query('page') page?: string,
+    @Query('perPage') perPage?: string,
+  ) {
+    const parsedPage = page ? Number(page) : 1;
+    const parsedPerPage = perPage ? Number(perPage) : 15;
+    return this.githubService.getRepositoryWorkflowRuns(
+      user.id,
+      id,
+      Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1,
+      Number.isFinite(parsedPerPage) && parsedPerPage > 0 ? parsedPerPage : 15,
     );
   }
 
