@@ -93,6 +93,311 @@ function escapeCsvCell(value: string): string {
   return normalized;
 }
 
+export interface TicketHierarchyPreferences {
+  epic: boolean;
+  feature: boolean;
+  userStory: boolean;
+}
+
+function isHierarchyLevelExcludedInPrompt(
+  prompt: string,
+  termPattern: RegExp,
+): boolean {
+  const clauses = prompt.split(/[.!?\n;]+/);
+  for (const clause of clauses) {
+    if (!termPattern.test(clause)) continue;
+    const negRe =
+      /\b(?:no|without|skip|omit|exclude|don'?t\s+(?:create|include|generate|add|make|need|want)|do\s+not\s+(?:create|include|generate|add|make|need|want))\b([^.!?\n;]{0,70})/gi;
+    let match: RegExpExecArray | null;
+    while ((match = negRe.exec(clause)) !== null) {
+      const scopedWindow =
+        (match[1] ?? '').split(/[,;]|\b(?:just|only|instead|but)\b/i)[0] ?? '';
+      if (termPattern.test(scopedWindow)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function resolveTicketHierarchyPreferences(
+  requirementText: string,
+  dto: Pick<
+    GenerateTicketsDto,
+    'includeEpic' | 'includeFeature' | 'includeUserStory'
+  >,
+): TicketHierarchyPreferences {
+  let epic = dto.includeEpic !== false;
+  let feature = dto.includeFeature !== false;
+  let userStory = dto.includeUserStory !== false;
+
+  if (
+    /\b(?:only|just)\s+(?:create\s+|generate\s+|make\s+)?tasks?\b|\btasks?\s+only\b/i.test(
+      requirementText,
+    )
+  ) {
+    return { epic: false, feature: false, userStory: false };
+  }
+
+  if (isHierarchyLevelExcludedInPrompt(requirementText, /\bepics?\b/i)) {
+    epic = false;
+  }
+  if (isHierarchyLevelExcludedInPrompt(requirementText, /\bfeatures?\b/i)) {
+    feature = false;
+  }
+  if (
+    isHierarchyLevelExcludedInPrompt(
+      requirementText,
+      /(?:\buser\s+stor(?:y|ies)\b|\bUS\b)/,
+    )
+  ) {
+    userStory = false;
+  }
+
+  return { epic, feature, userStory };
+}
+
+function classifyWorkItemTier(
+  workItemType: string,
+): 'epic' | 'feature' | 'userStory' | 'task' {
+  const lower = workItemType.toLowerCase();
+  if (lower.includes('epic')) return 'epic';
+  if (lower.includes('feature')) return 'feature';
+  if (lower.includes('story') || lower.includes('product backlog item')) {
+    return 'userStory';
+  }
+  return 'task';
+}
+
+function reconcileTicketHierarchy(
+  rawTickets: GeneratedTicketItem[],
+  prefs: TicketHierarchyPreferences,
+  defaultAreaPath: string,
+  fallbackTitle: string,
+): GeneratedTicketItem[] {
+  const redirectParent = new Map<string, string>();
+  const kept: GeneratedTicketItem[] = [];
+
+  for (const item of rawTickets) {
+    const tier = classifyWorkItemTier(item.workItemType);
+    const enabled =
+      tier === 'task' ||
+      (tier === 'epic' && prefs.epic) ||
+      (tier === 'feature' && prefs.feature) ||
+      (tier === 'userStory' && prefs.userStory);
+    if (!enabled) {
+      redirectParent.set(item.ref, item.parentRef);
+    } else {
+      kept.push({ ...item });
+    }
+  }
+
+  const resolveSurvivingParent = (startRef: string): string => {
+    let cur = startRef;
+    const seen = new Set<string>();
+    while (cur && redirectParent.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      cur = redirectParent.get(cur) ?? '';
+    }
+    return cur;
+  };
+
+  for (const item of kept) {
+    if (item.parentRef) {
+      item.parentRef = resolveSurvivingParent(item.parentRef);
+    }
+  }
+
+  const existingRefs = new Set(kept.map((t) => t.ref));
+  const nextUniqueRef = (prefix: string) => {
+    let n = 1;
+    while (existingRefs.has(`${prefix}-${n}`)) n += 1;
+    const ref = `${prefix}-${n}`;
+    existingRefs.add(ref);
+    return ref;
+  };
+
+  const cleanBaseTitle =
+    fallbackTitle.replace(/^(?:\[[^\]]+\]\s*)/, '').trim().slice(0, 140) ||
+    'Platform Initiative';
+
+  // Guarantee requested upper hierarchy tiers exist and link downward cleanly
+  if (prefs.epic && !kept.some((t) => classifyWorkItemTier(t.workItemType) === 'epic')) {
+    const firstFeature = kept.find((t) => classifyWorkItemTier(t.workItemType) === 'feature');
+    const firstStory = kept.find((t) => classifyWorkItemTier(t.workItemType) === 'userStory');
+    const seedSource = firstFeature ?? firstStory ?? kept[0];
+    const epicRef = nextUniqueRef('EPIC');
+    const epicTitle = seedSource
+      ? seedSource.title.replace(/^(?:\[[^\]]+\]\s*)/, '').slice(0, 180)
+      : cleanBaseTitle;
+    const epicItem: GeneratedTicketItem = {
+      ref: epicRef,
+      parentRef: '',
+      workItemType: 'Epic',
+      layer: 'General',
+      title: epicTitle,
+      description:
+        seedSource?.description || `End-to-end delivery epic for ${epicTitle}.`,
+      acceptanceCriteria:
+        seedSource?.acceptanceCriteria ||
+        '- All child capabilities and tasks are completed and verified.',
+      priority: seedSource?.priority ?? 2,
+      effort: null,
+      tags: 'epic',
+      areaPath: defaultAreaPath,
+      iterationPath: defaultAreaPath,
+      relevantFiles: [],
+    };
+    const nextTier: 'feature' | 'userStory' | 'task' = kept.some(
+      (t) => classifyWorkItemTier(t.workItemType) === 'feature',
+    )
+      ? 'feature'
+      : kept.some((t) => classifyWorkItemTier(t.workItemType) === 'userStory')
+        ? 'userStory'
+        : 'task';
+    for (const item of kept) {
+      if (classifyWorkItemTier(item.workItemType) === nextTier && !item.parentRef) {
+        item.parentRef = epicRef;
+      }
+    }
+    kept.unshift(epicItem);
+  }
+
+  if (
+    prefs.feature &&
+    !kept.some((t) => classifyWorkItemTier(t.workItemType) === 'feature')
+  ) {
+    const firstEpic = kept.find((t) => classifyWorkItemTier(t.workItemType) === 'epic');
+    const firstStory = kept.find((t) => classifyWorkItemTier(t.workItemType) === 'userStory');
+    const seedSource = firstStory ?? firstEpic ?? kept[0];
+    const featRef = nextUniqueRef('FEAT');
+    const featTitle = seedSource
+      ? seedSource.title.replace(/^(?:\[[^\]]+\]\s*)/, '').slice(0, 180)
+      : cleanBaseTitle;
+    const featItem: GeneratedTicketItem = {
+      ref: featRef,
+      parentRef: firstEpic?.ref ?? '',
+      workItemType: 'Feature',
+      layer: 'General',
+      title: featTitle,
+      description:
+        seedSource?.description || `Feature implementation scope for ${featTitle}.`,
+      acceptanceCriteria:
+        seedSource?.acceptanceCriteria ||
+        '- Feature satisfies end-to-end requirements across affected layers.',
+      priority: seedSource?.priority ?? 2,
+      effort: null,
+      tags: 'feature',
+      areaPath: defaultAreaPath,
+      iterationPath: defaultAreaPath,
+      relevantFiles: [],
+    };
+    const nextTier: 'userStory' | 'task' = kept.some(
+      (t) => classifyWorkItemTier(t.workItemType) === 'userStory',
+    )
+      ? 'userStory'
+      : 'task';
+    for (const item of kept) {
+      if (
+        classifyWorkItemTier(item.workItemType) === nextTier &&
+        (!item.parentRef || item.parentRef === firstEpic?.ref)
+      ) {
+        item.parentRef = featRef;
+      }
+    }
+    kept.push(featItem);
+  }
+
+  if (
+    prefs.userStory &&
+    !kept.some((t) => classifyWorkItemTier(t.workItemType) === 'userStory') &&
+    kept.some((t) => classifyWorkItemTier(t.workItemType) === 'task')
+  ) {
+    const firstFeature = kept.find((t) => classifyWorkItemTier(t.workItemType) === 'feature');
+    const firstEpic = kept.find((t) => classifyWorkItemTier(t.workItemType) === 'epic');
+    const fallbackParentRef = firstFeature?.ref ?? firstEpic?.ref ?? '';
+    const firstTask = kept.find((t) => classifyWorkItemTier(t.workItemType) === 'task');
+    const storyRef = nextUniqueRef('STORY');
+    const storyItem: GeneratedTicketItem = {
+      ref: storyRef,
+      parentRef: fallbackParentRef,
+      workItemType: 'User Story',
+      layer: 'General',
+      title: cleanBaseTitle,
+      description: `Deliver ${cleanBaseTitle} end-to-end.`,
+      acceptanceCriteria:
+        firstTask?.acceptanceCriteria ||
+        '- All implementation tasks are completed and verified.',
+      priority: firstTask?.priority ?? 2,
+      effort: 5,
+      tags: 'user-story',
+      areaPath: defaultAreaPath,
+      iterationPath: defaultAreaPath,
+      relevantFiles: [],
+    };
+    for (const item of kept) {
+      if (
+        classifyWorkItemTier(item.workItemType) === 'task' &&
+        (!item.parentRef || item.parentRef === fallbackParentRef)
+      ) {
+        item.parentRef = storyRef;
+      }
+    }
+    kept.push(storyItem);
+  }
+
+  // Ensure every parentRef points to a valid remaining ticket
+  const validRefs = new Set(kept.map((t) => t.ref));
+  const firstStory = kept.find((t) => classifyWorkItemTier(t.workItemType) === 'userStory');
+  const firstFeature = kept.find((t) => classifyWorkItemTier(t.workItemType) === 'feature');
+  const firstEpic = kept.find((t) => classifyWorkItemTier(t.workItemType) === 'epic');
+
+  for (const item of kept) {
+    if (item.parentRef && !validRefs.has(item.parentRef)) {
+      item.parentRef = '';
+    }
+    if (!item.parentRef) {
+      const tier = classifyWorkItemTier(item.workItemType);
+      if (tier === 'feature' && firstEpic) {
+        item.parentRef = firstEpic.ref;
+      } else if (tier === 'userStory') {
+        item.parentRef = firstFeature?.ref ?? firstEpic?.ref ?? '';
+      } else if (tier === 'task') {
+        item.parentRef =
+          firstStory?.ref ?? firstFeature?.ref ?? firstEpic?.ref ?? '';
+      }
+    }
+  }
+
+  // Order cleanly depth-first (Epic -> Feature -> User Story -> Tasks)
+  const byRef = new Set(kept.map((t) => t.ref));
+  const childrenMap = new Map<string, GeneratedTicketItem[]>();
+  const roots: GeneratedTicketItem[] = [];
+  for (const item of kept) {
+    if (!item.parentRef || !byRef.has(item.parentRef)) {
+      roots.push(item);
+    } else {
+      const list = childrenMap.get(item.parentRef) ?? [];
+      list.push(item);
+      childrenMap.set(item.parentRef, list);
+    }
+  }
+
+  const ordered: GeneratedTicketItem[] = [];
+  const visited = new Set<string>();
+  const visit = (node: GeneratedTicketItem) => {
+    if (visited.has(node.ref)) return;
+    visited.add(node.ref);
+    ordered.push(node);
+    for (const child of childrenMap.get(node.ref) ?? []) {
+      visit(child);
+    }
+  };
+  for (const root of roots) visit(root);
+  for (const item of kept) visit(item);
+  return ordered;
+}
+
 export function buildAzureCsv(tickets: GeneratedTicketItem[]): string {
   const headers = [
     'ID',
@@ -756,32 +1061,169 @@ export class AiService {
       );
     }
 
+    const requirementText =
+      dto.requirement.trim() ||
+      'Analyze the uploaded reference files and break down all requirements into concrete engineering tickets.';
+
+    const hierarchyPrefs = resolveTicketHierarchyPreferences(requirementText, dto);
+    const activeTierChain = [
+      hierarchyPrefs.epic ? 'Epic' : null,
+      hierarchyPrefs.feature ? 'Feature' : null,
+      hierarchyPrefs.userStory ? 'User Story' : null,
+      'Tasks',
+    ].filter((x): x is string => Boolean(x));
+
     const granularityNote =
       dto.ticketGranularity === 'detailed'
-        ? 'Produce a comprehensive 3-tier breakdown: 1 Feature -> 2-3 User Stories -> separate granular BE Tasks, FE Tasks, and QA Tasks (~10-16 work items total).'
+        ? `Produce a comprehensive breakdown following (${activeTierChain.join(' -> ')}): cover all enabled parent tiers down to 2-3 granular items and separate BE Tasks, FE Tasks, and QA Tasks (~10-18 work items total).`
         : dto.ticketGranularity === 'high_level'
-          ? 'Produce a concise 3-tier breakdown: 1 Feature -> 1-2 User Stories -> focused BE Task(s) and FE Task(s) (~4-7 work items total).'
-          : 'Produce a balanced 3-tier breakdown: 1 Feature -> 1-2 User Stories -> distinct BE Tasks, FE Tasks, and QA Task(s) (~6-11 work items total).';
+          ? `Produce a concise breakdown following (${activeTierChain.join(' -> ')}): keep each enabled parent tier focused with concise BE Task(s) and FE Task(s) (~4-9 work items total).`
+          : `Produce a balanced breakdown following (${activeTierChain.join(' -> ')}): cover every enabled parent tier cleanly down to distinct BE Tasks, FE Tasks, and QA Task(s) (~7-13 work items total).`;
 
     const defaultAreaPath =
       targetAzureConn?.azureProject || project?.name || 'Engineering';
 
+    const hierarchyRuleLines: string[] = [];
+    let levelIdx = 1;
+    let currentParentHint = '""';
+    let lastParentRefExample = '';
+    const exampleTickets: Array<Record<string, unknown>> = [];
+    let nextExampleRefNum = 1;
+
+    if (hierarchyPrefs.epic) {
+      const ref = `T-${nextExampleRefNum++}`;
+      hierarchyRuleLines.push(
+        `   - Level ${levelIdx++}: \`Epic\` (\`workItemType: "Epic"\`, \`parentRef: ""\`, \`layer: "General"\`), defining the overarching business/platform initiative first.`,
+      );
+      exampleTickets.push({
+        ref,
+        parentRef: '',
+        workItemType: 'Epic',
+        layer: 'General',
+        title: 'Epic initiative title',
+        description: 'Overarching strategic business and technical scope',
+        acceptanceCriteria: '- Epic goals and cross-feature outcomes are delivered',
+        priority: 2,
+        effort: null,
+        tags: 'epic',
+        areaPath: defaultAreaPath,
+        iterationPath: defaultAreaPath,
+        relevantFiles: [],
+      });
+      currentParentHint = 'its parent Epic `ref`';
+      lastParentRefExample = ref;
+    }
+
+    if (hierarchyPrefs.feature) {
+      const ref = `T-${nextExampleRefNum++}`;
+      hierarchyRuleLines.push(
+        `   - Level ${levelIdx++}: \`Feature\` (\`workItemType: "Feature"\`, \`parentRef\` set to ${currentParentHint}, \`layer: "General"\`), scoping the functional capability across FE and BE.`,
+      );
+      exampleTickets.push({
+        ref,
+        parentRef: lastParentRefExample,
+        workItemType: 'Feature',
+        layer: 'General',
+        title: 'Feature title',
+        description: 'Capability scope across FE and BE',
+        acceptanceCriteria: '- End-to-end capability acceptance criteria',
+        priority: 2,
+        effort: 8,
+        tags: 'feature',
+        areaPath: defaultAreaPath,
+        iterationPath: defaultAreaPath,
+        relevantFiles: [],
+      });
+      currentParentHint = 'its parent Feature `ref`';
+      lastParentRefExample = ref;
+    }
+
+    if (hierarchyPrefs.userStory) {
+      const ref = `T-${nextExampleRefNum++}`;
+      hierarchyRuleLines.push(
+        `   - Level ${levelIdx++}: \`User Story\` (\`workItemType: "User Story"\`, \`parentRef\` set to ${currentParentHint}, \`layer: "General"\`), written in user-outcome terms with clear Acceptance Criteria.`,
+      );
+      exampleTickets.push({
+        ref,
+        parentRef: lastParentRefExample,
+        workItemType: 'User Story',
+        layer: 'General',
+        title: 'As a user, I want ... so that ...',
+        description: 'User story scope and functional flow',
+        acceptanceCriteria: '- Given ... When ... Then ...',
+        priority: 2,
+        effort: 5,
+        tags: 'user-story',
+        areaPath: defaultAreaPath,
+        iterationPath: defaultAreaPath,
+        relevantFiles: [],
+      });
+      currentParentHint = 'its parent User Story `ref`';
+      lastParentRefExample = ref;
+    }
+
+    hierarchyRuleLines.push(
+      `   - Level ${levelIdx}: \`Task\` (\`workItemType: "Task"\`, \`parentRef\` set to ${currentParentHint}).`,
+    );
+    exampleTickets.push(
+      {
+        ref: `T-${nextExampleRefNum++}`,
+        parentRef: lastParentRefExample,
+        workItemType: 'Task',
+        layer: 'BE',
+        title: '[BE] Implement API endpoint and persistence',
+        description:
+          'Backend implementation details referencing actual modules/schemas',
+        acceptanceCriteria: '- API validates payload and persists to DB',
+        priority: 2,
+        effort: 2,
+        tags: 'BE; backend; api',
+        areaPath: defaultAreaPath,
+        iterationPath: defaultAreaPath,
+        relevantFiles: ['src/modules/example/example.service.ts'],
+      },
+      {
+        ref: `T-${nextExampleRefNum++}`,
+        parentRef: lastParentRefExample,
+        workItemType: 'Task',
+        layer: 'FE',
+        title: '[FE] Build UI workspace and form integration',
+        description:
+          'Frontend implementation details referencing actual components/actions',
+        acceptanceCriteria:
+          '- UI renders loading, error, and success states cleanly',
+        priority: 2,
+        effort: 2,
+        tags: 'FE; frontend; ui',
+        areaPath: defaultAreaPath,
+        iterationPath: defaultAreaPath,
+        relevantFiles: ['src/components/example/example.tsx'],
+      },
+    );
+
+    const excludedTiers = [
+      !hierarchyPrefs.epic ? 'Epic' : null,
+      !hierarchyPrefs.feature ? 'Feature' : null,
+      !hierarchyPrefs.userStory ? 'User Story' : null,
+    ].filter((x): x is string => Boolean(x));
+
     const systemPrompt = [
       'You are a Principal Software Architect and Technical Delivery Manager.',
       'Analyze the provided repository code structure, documentation, uploaded files, and existing Azure Boards work items.',
-      'Generate concrete, codebase-grounded engineering tickets ready for Azure DevOps CSV import.',
+      'Generate concrete, codebase-grounded engineering tickets ready for Azure DevOps import.',
       '',
-      'STRICT HIERARCHY RULES (User Story -> Feature -> Tasks):',
-      '1. Always output a clean 3-level hierarchy using `ref` and `parentRef`:',
-      '   - Level 1: `Feature` (`workItemType: "Feature"`, `parentRef: ""`, `layer: "General"`). If the input is a User Story or feature request, define the overarching Feature first.',
-      '   - Level 2: `User Story` (`workItemType: "User Story"`, `parentRef` set to the parent Feature `ref`, `layer: "General"`), written in user-outcome terms with clear Acceptance Criteria.',
-      '   - Level 3: `Task` (`workItemType: "Task"`, `parentRef` set to its parent User Story `ref`).',
+      `STRICT HIERARCHY RULES (${activeTierChain.join(' -> ')}):`,
+      `1. Always output a clean hierarchy using \`ref\` and \`parentRef\` covering ONLY these levels: ${activeTierChain.join(', ')}.`,
+      ...hierarchyRuleLines,
+      excludedTiers.length > 0
+        ? `   - DO NOT create ${excludedTiers.join(' or ')} items (explicitly excluded by the user).`
+        : '   - Do NOT skip Epic, Feature, or User Story unless explicitly instructed by the user.',
       '2. STRICT FE & BE TASK SEPARATION:',
       '   - NEVER combine Frontend and Backend implementation inside a single Task.',
       '   - Create dedicated Backend (`layer: "BE"`) Tasks for schema/Prisma changes, DTO validation, controllers, services, APIs, webhooks, and auth guards. Prefix title with "[BE] " and include "BE; backend" in `tags`.',
       '   - Create dedicated Frontend (`layer: "FE"`) Tasks for Next.js pages, React components, forms, client state, actions/API wiring, and UI states. Prefix title with "[FE] " and include "FE; frontend" in `tags`.',
       '   - When verification/testing is warranted, create separate QA (`layer: "QA"`) Tasks prefixed with "[QA] " and `tags` including "QA; testing".',
-      '3. Order `tickets` cleanly: each Feature followed by its User Stories, and each User Story followed by its BE Tasks, then FE Tasks, then QA Tasks.',
+      '3. Order `tickets` cleanly depth-first: parent items followed immediately by their child items (with BE Tasks, then FE Tasks, then QA Tasks under each parent).',
       granularityNote,
       'Always reference real file paths, modules, schemas, or services from the provided context whenever available.',
       'Warn if the requirement overlaps with existing Azure Boards tickets.',
@@ -794,77 +1236,9 @@ export class AiService {
         duplicateWarnings: [
           'any overlap with existing Azure work items, or empty array',
         ],
-        tickets: [
-          {
-            ref: 'T-1',
-            parentRef: '',
-            workItemType: 'Feature',
-            layer: 'General',
-            title: 'Feature title',
-            description: 'High-level capability scope across FE and BE',
-            acceptanceCriteria: '- End-to-end capability acceptance criteria',
-            priority: 2,
-            effort: 8,
-            tags: 'feature',
-            areaPath: defaultAreaPath,
-            iterationPath: defaultAreaPath,
-            relevantFiles: [],
-          },
-          {
-            ref: 'T-2',
-            parentRef: 'T-1',
-            workItemType: 'User Story',
-            layer: 'General',
-            title: 'As a user, I want ... so that ...',
-            description: 'User story scope and functional flow',
-            acceptanceCriteria: '- Given ... When ... Then ...',
-            priority: 2,
-            effort: 5,
-            tags: 'user-story',
-            areaPath: defaultAreaPath,
-            iterationPath: defaultAreaPath,
-            relevantFiles: [],
-          },
-          {
-            ref: 'T-3',
-            parentRef: 'T-2',
-            workItemType: 'Task',
-            layer: 'BE',
-            title: '[BE] Implement API endpoint and persistence',
-            description:
-              'Backend implementation details referencing actual modules/schemas',
-            acceptanceCriteria: '- API validates payload and persists to DB',
-            priority: 2,
-            effort: 2,
-            tags: 'BE; backend; api',
-            areaPath: defaultAreaPath,
-            iterationPath: defaultAreaPath,
-            relevantFiles: ['src/modules/example/example.service.ts'],
-          },
-          {
-            ref: 'T-4',
-            parentRef: 'T-2',
-            workItemType: 'Task',
-            layer: 'FE',
-            title: '[FE] Build UI workspace and form integration',
-            description:
-              'Frontend implementation details referencing actual components/actions',
-            acceptanceCriteria:
-              '- UI renders loading, error, and success states cleanly',
-            priority: 2,
-            effort: 2,
-            tags: 'FE; frontend; ui',
-            areaPath: defaultAreaPath,
-            iterationPath: defaultAreaPath,
-            relevantFiles: ['src/components/example/example.tsx'],
-          },
-        ],
+        tickets: exampleTickets,
       }),
     ].join('\n');
-
-    const requirementText =
-      dto.requirement.trim() ||
-      'Analyze the uploaded reference files and break down all requirements into concrete engineering tickets.';
 
     const userPrompt = [
       `## Requirement / Prompt\n${requirementText}`,
@@ -881,7 +1255,7 @@ export class AiService {
       tickets?: Partial<GeneratedTicketItem>[];
     }>(systemPrompt, userPrompt, 'ticket generation');
 
-    const tickets: GeneratedTicketItem[] = (parsed.tickets ?? []).map(
+    const mappedTickets: GeneratedTicketItem[] = (parsed.tickets ?? []).map(
       (t, idx) => {
         const workItemType = t.workItemType?.trim() || 'Task';
         const rawTitle = t.title?.trim() || `Generated Task ${idx + 1}`;
@@ -926,6 +1300,13 @@ export class AiService {
           relevantFiles,
         };
       },
+    );
+
+    const tickets = reconcileTicketHierarchy(
+      mappedTickets,
+      hierarchyPrefs,
+      defaultAreaPath,
+      parsed.summary?.trim() || requirementText,
     );
 
     const csvContent = buildAzureCsv(tickets);

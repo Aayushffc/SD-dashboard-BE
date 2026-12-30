@@ -1410,8 +1410,8 @@ export class AzureDevopsService {
       if (exact) return exact;
 
       const fallbacks: Record<string, string[]> = {
-        'user story': ['product backlog item', 'issue', 'task'],
-        'product backlog item': ['user story', 'issue', 'task'],
+        'user story': ['product backlog item', 'requirement', 'issue', 'task'],
+        'product backlog item': ['user story', 'requirement', 'issue', 'task'],
         feature: ['epic', 'issue', 'task'],
         epic: ['feature', 'issue', 'task'],
         bug: ['issue', 'task'],
@@ -1560,23 +1560,7 @@ export class AzureDevopsService {
         }
       }
 
-      const tagParts = [
-        ...(ticket.tags
-          ? ticket.tags
-              .split(/[;,]/)
-              .map((s) => s.trim())
-              .filter(Boolean)
-          : []),
-        ...(ticket.layer && ticket.layer !== 'General' ? [ticket.layer] : []),
-      ];
-      if (tagParts.length > 0 && supports('System.Tags')) {
-        patchOps.push({
-          op: 'add',
-          path: '/fields/System.Tags',
-          value: Array.from(new Set(tagParts)).join('; '),
-        });
-      }
-
+      // Do not push System.Tags so Azure Boards contributors without "Create tag definition" (TF401289) can create work items cleanly.
       const parentCreated = ticket.parentRef ? refToCreated.get(ticket.parentRef) : undefined;
       if (parentCreated) {
         patchOps.push({

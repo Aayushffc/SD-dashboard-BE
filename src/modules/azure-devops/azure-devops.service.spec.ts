@@ -224,8 +224,22 @@ describe('AzureDevopsService', () => {
     const res = await service.createWorkItemsFromAiTickets('u1', {
       azureConnectionId: 'az1',
       tickets: [
-        { ref: 'TASK-1', parentRef: 'FEAT-1', workItemType: 'Task', layer: 'BE', title: 'Auth API' },
-        { ref: 'FEAT-1', parentRef: '', workItemType: 'Feature', layer: 'General', title: 'Auth Feature' },
+        {
+          ref: 'TASK-1',
+          parentRef: 'FEAT-1',
+          workItemType: 'Task',
+          layer: 'BE',
+          title: 'Auth API',
+          tags: 'BE; backend; auth',
+        },
+        {
+          ref: 'FEAT-1',
+          parentRef: '',
+          workItemType: 'Feature',
+          layer: 'General',
+          title: 'Auth Feature',
+          tags: 'feature',
+        },
       ],
     });
 
@@ -237,6 +251,10 @@ describe('AzureDevopsService', () => {
       parentExternalId: 501,
     });
     expect(fetchSpy).toHaveBeenCalledTimes(3);
+    const taskPatchBody = JSON.parse(
+      (fetchSpy.mock.calls[2][1] as RequestInit).body as string,
+    ) as Array<{ path: string }>;
+    expect(taskPatchBody.some((op) => op.path === '/fields/System.Tags')).toBe(false);
     fetchSpy.mockRestore();
   });
 
